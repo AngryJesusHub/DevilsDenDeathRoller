@@ -8,25 +8,48 @@ Trade.activeDebt = nil -- { opponent, netGold, count, entryIds }
 Trade.lastPartnerGold = 0
 Trade.lastPlayerGold = 0
 
+local function FindUnitTokenForPlayer(playerName)
+    if NS.SafeUnitIsPlayer("target") then
+        local tDisp = NS.GetUnitFullNames("target")
+        if NS.SamePlayer(tDisp, playerName) then return "target" end
+    end
+    if IsInRaid() then
+        for i = 1, 40 do
+            local u = "raid" .. i
+            if UnitExists(u) and not NS.SafeUnitIsUnit(u, "player") then
+                local uDisp = NS.GetUnitFullNames(u)
+                if NS.SamePlayer(uDisp, playerName) then return u end
+            end
+        end
+    elseif IsInGroup() then
+        for i = 1, 4 do
+            local u = "party" .. i
+            if UnitExists(u) then
+                local uDisp = NS.GetUnitFullNames(u)
+                if NS.SamePlayer(uDisp, playerName) then return u end
+            end
+        end
+    end
+    return nil
+end
+
 function Trade:OpenTradeWith(playerName)
     if not playerName or playerName == "" then return end
     if InCombatLockdown() then
         NS.Print("Finish combat before opening trade.")
         return
     end
-    if NS.SafeUnitIsPlayer("target") then
-        local tDisp = NS.GetUnitFullNames("target")
-        if NS.SamePlayer(tDisp, playerName) then
-            if CheckInteractDistance("target", 2) then
-                InitiateTrade("target")
-                return
-            else
-                NS.Print("Move closer to " .. playerName .. " to open trade.")
-                return
-            end
+    local unit = FindUnitTokenForPlayer(playerName)
+    if unit then
+        if CheckInteractDistance(unit, 2) then
+            InitiateTrade(unit)
+            return
+        else
+            NS.Print("Move closer to " .. playerName .. " to open trade.")
+            return
         end
     end
-    NS.Print("Target " .. playerName .. " and click Trade again (or open trade directly — your Net Tab verification appears automatically).")
+    NS.Print("Move near " .. playerName .. " and click Trade again (or open trade directly — your Net Tab verification appears automatically).")
 end
 
 function Trade:CreateHUD()
@@ -103,8 +126,10 @@ function Trade:UpdateHUD()
 
     local owed = math.abs(debt.netGold)
     local gamesTag = debt.count > 1 and (" (" .. debt.count .. " games)") or ""
-    local targetCopper = (type(GetTargetTradeMoney) == "function" and GetTargetTradeMoney()) or 0
-    local playerCopper = (type(GetPlayerTradeMoney) == "function" and GetPlayerTradeMoney()) or 0
+    local okT, rawT = pcall(function() return type(GetTargetTradeMoney) == "function" and GetTargetTradeMoney() or 0 end)
+    local okP, rawP = pcall(function() return type(GetPlayerTradeMoney) == "function" and GetPlayerTradeMoney() or 0 end)
+    local targetCopper = (okT and not NS.IsSecret(rawT) and tonumber(rawT)) or 0
+    local playerCopper = (okP and not NS.IsSecret(rawP) and tonumber(rawP)) or 0
     self.lastPartnerGold = targetCopper / 10000
     self.lastPlayerGold = playerCopper / 10000
 
@@ -165,6 +190,7 @@ function Trade:Init()
                     local count = NS.SettleDebtWith(Trade.activePartner)
                     NS.Print(string.format("Net tab settled with %s (%s across %d match%s)!", Trade.activePartner or "opponent", NS.FormatGold(owed), count, count == 1 and "" or "es"))
                     Trade.activeDebt = nil
+                    if NS.UI and NS.UI.RefreshAll then NS.UI:RefreshAll() end
                 end
             end
         end

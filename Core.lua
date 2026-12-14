@@ -1,7 +1,8 @@
 local ADDON_NAME, NS = ...
 
 NS.ADDON_NAME = ADDON_NAME
-NS.VERSION = "1.0.0"
+NS.VERSION = "1.0.1"
+NS.MAX_WAGER = 25
 NS.PREFIX = "DDDR"
 
 --------------------------------------------------------------------------------
@@ -11,7 +12,7 @@ NS.DB_DEFAULTS = {
     point = nil,
     minimapAngle = 215,
     showMinimapButton = true,
-    defaultWager = 100,
+    defaultWager = 10,
     defaultCap = 1000,
     groupMode = "LAST_STANDING", -- "LAST_STANDING", "LOSER_PAYS_ALL", or "ELIMINATION"
     groupChannel = "PARTY",      -- "PARTY", "RAID", or "GUILD"
@@ -141,10 +142,16 @@ function NS.SafeSendChat(msg, chatType, target)
     return ok
 end
 
-function NS.GetBestGroupChannel()
+function NS.GetActiveGroupOnlyChannel()
     if NS.IsInInstanceGroup() then return "INSTANCE_CHAT" end
     if IsInRaid() then return "RAID" end
     if IsInGroup() then return "PARTY" end
+    return nil
+end
+
+function NS.GetBestGroupChannel()
+    local grp = NS.GetActiveGroupOnlyChannel()
+    if grp then return grp end
     if IsInGuild() then return "GUILD" end
     return nil
 end

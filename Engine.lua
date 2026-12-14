@@ -5,10 +5,13 @@ NS.Engine = Engine
 
 Engine.state = {
     tab = "DUEL",                -- "DUEL", "GROUP", "LEDGER", "SETTINGS"
+    activeMode = nil,            -- "DUEL" or "GROUP" while a match is active
     ledgerSubTab = "HISTORY",    -- "HISTORY", "DEBTS", "SESSION"
     phase = "SETUP",             -- "SETUP", "WAITING_ACCEPT", "LIVE", "PAYOUT"
     syncMode = "IDLE",           -- "IDLE", "SYNCED", "HOST"
-    wager = 100,
+    isHost = true,               -- true for challenger/host (prevents duplicate chat announcements)
+    wager = 10,
+    groupWager = 1,
     startCap = 1000,
     currentCap = 1000,
     -- 1v1 fields
@@ -63,11 +66,12 @@ function Engine:IsMyTurn()
     local s = self.state
     if s.phase ~= "LIVE" then return false end
     if s.dropInListening then return true end
-    if s.tab == "DUEL" and s.syncMode == "HOST" and (s.rollCount or 0) == 0 then
+    local mode = s.activeMode or s.tab
+    if mode == "DUEL" and s.syncMode == "HOST" and (s.rollCount or 0) == 0 then
         return true
     end
     -- In Elimination round stage, you can roll if you are alive and haven't rolled this round yet
-    if s.tab == "GROUP" and s.groupMode == "ELIMINATION" and s.elimStage == "ELIM_ROUND" then
+    if mode == "GROUP" and s.groupMode == "ELIMINATION" and s.elimStage == "ELIM_ROUND" then
         local me = NS.GetPlayerName()
         for _, p in ipairs(s.roster) do
             if p.alive and NS.SamePlayer(p.name, me) then
@@ -97,7 +101,9 @@ function Engine:ResetToSetup(keepOpponent)
     self:CancelLobbyTimer()
     local s = self.state
     s.phase = "SETUP"
+    s.activeMode = nil
     s.syncMode = "IDLE"
+    s.isHost = true
     s.currentCap = s.startCap
     s.bo3MyWins = 0
     s.bo3OppWins = 0
@@ -132,19 +138,48 @@ end
 
 function Engine:DoubleOrNothing()
     local s = self.state
-    local nextWager = math.max(1, (tonumber(s.wager) or 10) * 2)
-    self:SetWager(nextWager)
+    local maxW = NS.MAX_WAGER or 25
+    local isGroup = ((s.activeMode or s.tab) == "GROUP")
+    local cur = isGroup and (tonumber(s.groupWager) or 1) or (tonumber(s.wager) or 5)
+    local nextWager = math.min(maxW, math.max(1, cur * 2))
+    if isGroup then
+        self:SetGroupWager(nextWager)
+    else
+        self:SetWager(nextWager)
+    end
     self:ResetToSetup(true)
-    self:SetNotice("Double or Nothing! Wager set to " .. NS.FormatGold(nextWager) .. ".", "OK")
+    self:SetNotice("Double or Nothing! Wager set to " .. NS.FormatGold(nextWager) .. " (Max " .. NS.FormatGold(maxW) .. ").", "OK")
 end
 
 function Engine:SetWager(amount)
+    local maxW = NS.MAX_WAGER or 25
     local n = math.floor(tonumber(amount) or 0)
     if n < 0 then n = 0 end
-    if n > 9999999 then n = 9999999 end
+    if n > maxW then
+        n = maxW
+        self:SetNotice("Max wager is " .. NS.FormatGold(maxW) .. ".", "WARN")
+    end
     self.state.wager = n
     if NS.db then NS.db.defaultWager = n end
     if NS.UI and NS.UI.RefreshAll then NS.UI:RefreshAll() end
+end
+
+function Engine:SetGroupWager(amount)
+    local maxW = NS.MAX_WAGER or 25
+    local n = math.floor(tonumber(amount) or 1)
+    if n < 0 then n = 0 end
+    if n > maxW then
+        n = maxW
+        self:SetNotice("Max wager is " .. NS.FormatGold(maxW) .. ".", "WARN")
+    end
+    self.state.groupWager = n
+    if NS.UI and NS.UI.RefreshAll then NS.UI:RefreshAll() end
+end
+
+function Engine:GetGroupChannel()
+    local ch = NS.GetActiveGroupOnlyChannel()
+    self.state.groupChannel = ch
+    return ch
 end
 
 function Engine:SetStartCap(cap)
@@ -221,6 +256,7 @@ function Engine:StartDuelChallenge(forceHostMode)
     self:ClearNotice()
 
     if not s.opponent or s.opponent == "" then
+        s.activeMode = "DUEL"
         s.phase = "LIVE"
         s.syncMode = "HOST"
         s.dropInListening = true
@@ -246,7 +282,7 @@ function Engine:StartDuelChallenge(forceHostMode)
     s.syncMode = "IDLE"
     self:SetNotice("Pinging " .. s.opponent .. " for Devils Den Death Roller...", "INFO")
 
-    NS.Comm:ChallengePlayer(s.opponentWhisper or s.opponent, s.wager, s.startCap, firstPlayer, function()
+    NS.Comm:ChallengePlayer(s.opponentWhisper or s.opponent, s.wager, s.startCap, firstPlayer, s.bestOf3, function()
         self:BeginHostDuel(s.opponent, s.opponent)
     end)
 
@@ -255,6 +291,7 @@ end
 
 function Engine:BeginHostDuel(opponent, firstPlayer)
     local s = self.state
+    s.activeMode = "DUEL"
     s.phase = "LIVE"
     s.syncMode = "HOST"
     s.dropInListening = false
@@ -263,19 +300,23 @@ function Engine:BeginHostDuel(opponent, firstPlayer)
     s.turnStartTime = GetTime()
     self:SetNotice("Host Mode active (opponent doesn't need the addon).", "WARN")
 
+    s.isHost = true
     local bo3Tag = s.bestOf3 and " (Best of 3)" or ""
+    local rulesText = s.bestOf3
+        and "Rules: alternate /roll <last roll> — rolling 1 loses the round, first to 2 wins takes the pot."
+        or "Rules: alternate /roll <last roll> — first to roll 1 loses."
     local inGrp = NS.IsInInstanceGroup() or IsInRaid() or IsInGroup()
     if inGrp then
         local ch = NS.GetBestGroupChannel()
         local prompt = string.format(
-            "[DeathRoll] Challenging %s for %s%s (1-%d)! Rules: alternate /roll <last roll> — first to roll 1 loses. /roll %d to start!",
-            opponent, NS.FormatGold(s.wager), bo3Tag, s.startCap, s.startCap
+            "[DeathRoll] Challenging %s for %s%s (1-%d)! %s /roll %d to start!",
+            opponent, NS.FormatGold(s.wager), bo3Tag, s.startCap, rulesText, s.startCap
         )
         if ch then NS.SafeSendChat(prompt, ch) end
     else
         local prompt = string.format(
-            "[DeathRoll] Challenging you for %s%s (1-%d)! Rules: alternate /roll <last roll> — first to roll 1 loses. /roll %d to start!",
-            NS.FormatGold(s.wager), bo3Tag, s.startCap, s.startCap
+            "[DeathRoll] Challenging you for %s%s (1-%d)! %s /roll %d to start!",
+            NS.FormatGold(s.wager), bo3Tag, s.startCap, rulesText, s.startCap
         )
         NS.SafeSendChat(prompt, "WHISPER", s.opponentWhisper or opponent)
     end
@@ -283,22 +324,27 @@ function Engine:BeginHostDuel(opponent, firstPlayer)
     if NS.UI and NS.UI.RefreshAll then NS.UI:RefreshAll() end
 end
 
-function Engine:OnChallengeAcked(opponent)
+function Engine:OnChallengeAcked(opponent, replyTarget)
     local s = self.state
     if s.phase ~= "WAITING_ACCEPT" then return end
+    if replyTarget and replyTarget ~= "" then s.opponentWhisper = replyTarget end
     s.syncMode = "SYNCED"
     self:SetNotice("Synced! Waiting for " .. opponent .. " to accept...", "OK")
     if NS.UI and NS.UI.RefreshAll then NS.UI:RefreshAll() end
 end
 
-function Engine:OnChallengeAccepted(opponent, wager, cap)
+function Engine:OnChallengeAccepted(opponent, wager, cap, bestOf3, replyTarget)
     local s = self.state
+    if s.phase ~= "WAITING_ACCEPT" then return end
     if not NS.SamePlayer(opponent, s.opponent) then return end
+    if replyTarget and replyTarget ~= "" then s.opponentWhisper = replyTarget end
     if wager then s.wager = wager end
     if cap then s.startCap = cap end
+    if bestOf3 ~= nil then s.bestOf3 = bestOf3 end
     local me = NS.GetPlayerName()
     local first = (math.random(1, 2) == 1) and me or opponent
 
+    s.activeMode = "DUEL"
     s.phase = "LIVE"
     s.syncMode = "SYNCED"
     s.dropInListening = false
@@ -309,7 +355,24 @@ function Engine:OnChallengeAccepted(opponent, wager, cap)
     s.rollCount = 0
     self:ClearNotice()
 
-    NS.Comm:SendWhisper(s.opponentWhisper or opponent, "SYNC_START", tostring(s.wager), tostring(s.startCap), first)
+    s.isHost = true
+    NS.Comm:SendDirect(s.opponentWhisper or opponent, "SYNC_START", tostring(s.wager), tostring(s.startCap), first, s.bestOf3 and "1" or "0")
+
+    local bo3Tag = s.bestOf3 and " (Best of 3)" or ""
+    local rulesText = s.bestOf3
+        and "Rules: alternate /roll <last roll> — rolling 1 loses the round, first to 2 wins takes the pot."
+        or "Rules: alternate /roll <last roll> — first to roll 1 loses."
+    local startMsg = string.format(
+        "[DeathRoll] 1v1 started: %s vs %s for %s%s (1-%d)! %s %s rolls first: /roll %d",
+        me, opponent, NS.FormatGold(s.wager), bo3Tag, s.startCap, rulesText, first, s.startCap
+    )
+    if NS.IsInInstanceGroup() or IsInRaid() or IsInGroup() then
+        local ch = NS.GetBestGroupChannel()
+        if ch then NS.SafeSendChat(startMsg, ch) end
+    else
+        NS.SafeSendChat(startMsg, "WHISPER", s.opponentWhisper or opponent)
+    end
+
     NS.PlaySoundSafe(SOUNDKIT and SOUNDKIT.READY_CHECK)
     if NS.UI and NS.UI.RefreshAll then NS.UI:RefreshAll() end
 end
@@ -328,20 +391,24 @@ function Engine:OnRemoteCancel(sender)
     end
 end
 
-function Engine:OnIncomingInvite(challenger, wager, cap, first)
+function Engine:OnIncomingInvite(challenger, wager, cap, first, bestOf3, replyTarget)
+    self.lastAddonInviteSender = challenger
+    self.lastAddonInviteTime = GetTime()
     if NS.UI and NS.UI.ShowInviteToast then
-        NS.UI:ShowInviteToast(challenger, wager, cap, false)
+        NS.UI:ShowInviteToast(challenger, wager, cap, false, bestOf3, replyTarget)
     end
     NS.PlaySoundSafe(SOUNDKIT and SOUNDKIT.TELL_MESSAGE)
 end
 
-function Engine:AcceptIncomingInvite(challenger, wager, cap, isChatInvite)
+function Engine:AcceptIncomingInvite(challenger, wager, cap, isChatInvite, bestOf3, replyTarget)
     local s = self.state
     s.tab = "DUEL"
     self:SetOpponent(challenger)
+    if replyTarget and replyTarget ~= "" then s.opponentWhisper = replyTarget end
     s.wager = wager or 100
     s.startCap = cap or 1000
     s.currentCap = s.startCap
+    s.bestOf3 = bestOf3 and true or false
     s.bo3MyWins = 0
     s.bo3OppWins = 0
     s.rollHistory = {}
@@ -349,8 +416,10 @@ function Engine:AcceptIncomingInvite(challenger, wager, cap, isChatInvite)
     self:ClearNotice()
 
     if isChatInvite then
+        s.activeMode = "DUEL"
         s.phase = "LIVE"
         s.syncMode = "HOST"
+        s.isHost = false
         s.currentTurn = NS.GetPlayerName()
         s.turnStartTime = GetTime()
         self:SetNotice("Host Mode: your turn to /roll " .. s.startCap, "INFO")
@@ -358,28 +427,34 @@ function Engine:AcceptIncomingInvite(challenger, wager, cap, isChatInvite)
         s.phase = "WAITING_ACCEPT"
         s.syncMode = "SYNCED"
         self:SetNotice("Accepted! Starting match...", "OK")
-        NS.Comm:SendWhisper(s.opponentWhisper or challenger, "ACCEPT", tostring(s.wager), tostring(s.startCap))
+        NS.Comm:SendDirect(s.opponentWhisper or challenger, "ACCEPT", tostring(s.wager), tostring(s.startCap), s.bestOf3 and "1" or "0")
     end
 
     if NS.UI and NS.UI.ShowMain then NS.UI:ShowMain() end
     if NS.UI and NS.UI.RefreshAll then NS.UI:RefreshAll() end
 end
 
-function Engine:DeclineIncomingInvite(challenger, isChatInvite)
+function Engine:DeclineIncomingInvite(challenger, isChatInvite, replyTarget)
     if not isChatInvite and challenger then
-        NS.Comm:SendWhisper(challenger, "DECLINE")
+        NS.Comm:SendDirect(replyTarget or challenger, "DECLINE")
     end
 end
 
-function Engine:OnRemoteMatchStart(opponent, wager, cap, firstPlayer)
+function Engine:OnRemoteMatchStart(opponent, wager, cap, firstPlayer, bestOf3, replyTarget)
     local s = self.state
     s.tab = "DUEL"
+    s.activeMode = "DUEL"
     s.phase = "LIVE"
     s.syncMode = "SYNCED"
+    s.isHost = false
     self:SetOpponent(opponent)
+    if replyTarget and replyTarget ~= "" then s.opponentWhisper = replyTarget end
     s.wager = wager
     s.startCap = cap
     s.currentCap = cap
+    if bestOf3 ~= nil then s.bestOf3 = bestOf3 end
+    s.bo3MyWins = 0
+    s.bo3OppWins = 0
     s.currentTurn = firstPlayer
     s.turnStartTime = GetTime()
     s.rollHistory = {}
@@ -402,7 +477,7 @@ end
 
 function Engine:GetGroupRulesLine()
     local s = self.state
-    local bet = NS.FormatGold(s.wager)
+    local bet = NS.FormatGold(s.groupWager or 1)
     if s.groupMode == "LOSER_PAYS_ALL" then
         return string.format(
             "[DeathRoll Rules] Take turns doing /roll <last roll> (start 1-%d). First to roll 1 loses immediately and pays %s to every other player!",
@@ -422,23 +497,14 @@ function Engine:GetGroupRulesLine()
 end
 
 function Engine:PostGroupRules()
-    local s = self.state
-    local ch = s.groupChannel
-    if (ch == "PARTY" or ch == "RAID") and NS.IsInInstanceGroup() then
-        ch = "INSTANCE_CHAT"
-    elseif ch == "INSTANCE_CHAT" and not NS.IsInInstanceGroup() then
-        ch = NS.GetBestGroupChannel() or "PARTY"
-    elseif ch == "RAID" and not IsInRaid() then
-        ch = NS.GetBestGroupChannel() or "PARTY"
-    elseif ch == "PARTY" and not IsInGroup() then
-        ch = NS.GetBestGroupChannel() or "GUILD"
-    elseif ch == "GUILD" and not IsInGuild() then
-        ch = NS.GetBestGroupChannel() or "PARTY"
+    local ch = self:GetGroupChannel()
+    if not ch then
+        self:SetNotice("Join a Party or Raid to post Group Table rules.", "WARN")
+        return
     end
-    if ch and NS.SafeSendChat(self:GetGroupRulesLine(), ch) then
-        self:SetNotice("Posted Death Roll rules to " .. ch .. " chat.", "OK")
-    else
-        self:SetNotice("Join a Party, Raid, or Guild to post rules.", "WARN")
+    if NS.SafeSendChat(self:GetGroupRulesLine(), ch) then
+        local disp = (ch == "INSTANCE_CHAT") and "Instance" or ch
+        self:SetNotice("Posted Death Roll rules to " .. disp .. " chat.", "OK")
     end
 end
 
@@ -482,27 +548,23 @@ function Engine:OpenGroupLobby()
     s.roster = {}
     self:AddToRoster(NS.GetPlayerName(), NS.GetPlayerClass())
 
-    local ch = s.groupChannel
-    if (ch == "PARTY" or ch == "RAID") and NS.IsInInstanceGroup() then
-        ch = "INSTANCE_CHAT"
-    elseif ch == "INSTANCE_CHAT" and not NS.IsInInstanceGroup() then
-        ch = NS.GetBestGroupChannel() or "PARTY"
-    elseif ch == "RAID" and not IsInRaid() then
-        ch = NS.GetBestGroupChannel() or "PARTY"
-    elseif ch == "PARTY" and not IsInGroup() then
-        ch = NS.GetBestGroupChannel() or "GUILD"
-    elseif ch == "GUILD" and not IsInGuild() then
-        ch = NS.GetBestGroupChannel() or "PARTY"
+    local ch = self:GetGroupChannel()
+    if not ch then
+        s.groupOpen = false
+        s.lobbyRemaining = 0
+        self:SetNotice("Join a Party or Raid to host a Group Table.", "WARN")
+        if NS.UI and NS.UI.RefreshAll then NS.UI:RefreshAll() end
+        return
     end
-    s.groupChannel = ch
+    local gw = s.groupWager or 1
 
     NS.SafeSendChat(string.format(
         "[DeathRoll] Table open (%s)! Bet: %s | 1-%d. Type \"1\" in chat to join! Starting in 30s!",
-        self:GetGroupModeLabel(), NS.FormatGold(s.wager), s.startCap
+        self:GetGroupModeLabel(), NS.FormatGold(gw), s.startCap
     ), ch)
     NS.SafeSendChat(self:GetGroupRulesLine(), ch)
 
-    NS.Comm:SendGroup(ch, "GRP_OPEN", tostring(s.wager), tostring(s.startCap), s.groupMode)
+    NS.Comm:SendGroup(ch, "GRP_OPEN", tostring(gw), tostring(s.startCap), s.groupMode)
     self:SetNotice("Lobby & rules posted in " .. ch .. " (30s) — type \"1\" to join.", "OK")
 
     self.lobbyTicker = C_Timer.NewTicker(1, function()
@@ -515,7 +577,7 @@ function Engine:OpenGroupLobby()
             NS.SafeSendChat(string.format(
                 "[DeathRoll] 10 seconds left to join! Type \"1\" in chat (%d players in).",
                 #s.roster
-            ), s.groupChannel)
+            ), NS.GetActiveGroupOnlyChannel())
         elseif s.lobbyRemaining <= 0 then
             Engine:CancelLobbyTimer()
             if #s.roster >= 2 then
@@ -552,6 +614,7 @@ function Engine:StartGroupMatch()
 
     s.groupOpen = false
     s.lobbyRemaining = 0
+    s.activeMode = "GROUP"
     s.phase = "LIVE"
     s.currentCap = s.startCap
     s.turnIndex = 1
@@ -566,14 +629,17 @@ function Engine:StartGroupMatch()
         s.elimRound = 1
         NS.SafeSendChat(string.format(
             "[DeathRoll] Elimination locked (%d players, %s)! Round 1: Everyone /roll %d — lowest roll is OUT!",
-            #s.roster, NS.FormatGold(s.wager), s.startCap
-        ), s.groupChannel)
+            #s.roster, NS.FormatGold(s.groupWager or 1), s.startCap
+        ), self:GetGroupChannel())
     else
         s.elimStage = (s.groupMode == "ELIMINATION") and "FINAL_DEATHROLL" or "NONE"
+        local grpRules = (s.groupMode == "LOSER_PAYS_ALL")
+            and "Rules: alternate /roll <last roll> — first to roll 1 pays EVERY player."
+            or "Rules: alternate /roll <last roll> — hit 1 and you're out, last standing wins the pot."
         NS.SafeSendChat(string.format(
-            "[DeathRoll] Table locked (%d players, %s)! %s rolls first: /roll %d",
-            #s.roster, NS.FormatGold(s.wager), s.currentTurn, s.startCap
-        ), s.groupChannel)
+            "[DeathRoll] Table locked (%d players, %s)! %s %s rolls first: /roll %d",
+            #s.roster, NS.FormatGold(s.groupWager or 1), grpRules, s.currentTurn, s.startCap
+        ), self:GetGroupChannel())
     end
 
     if NS.UI and NS.UI.RefreshAll then NS.UI:RefreshAll() end
@@ -633,7 +699,7 @@ function Engine:EvaluateEliminationRound()
         NS.SafeSendChat(string.format(
             "[DeathRoll] %s rolled lowest (%d) and is OUT! FINAL 2: %s vs %s — Death Roll! %s starts: /roll %d",
             lowestPlayer.name, lowest, remaining[1].name, remaining[2].name, remaining[1].name, s.startCap
-        ), s.groupChannel)
+        ), NS.GetActiveGroupOnlyChannel())
         self:SetNotice("Final 2 Death Roll: " .. remaining[1].name .. " vs " .. remaining[2].name, "OK")
     else
         s.elimRound = (s.elimRound or 1) + 1
@@ -641,7 +707,7 @@ function Engine:EvaluateEliminationRound()
         NS.SafeSendChat(string.format(
             "[DeathRoll] %s rolled lowest (%d) and is OUT! Round %d (%d left): Everyone /roll %d!",
             lowestPlayer.name, lowest, s.elimRound, #remaining, s.startCap
-        ), s.groupChannel)
+        ), NS.GetActiveGroupOnlyChannel())
         self:SetNotice(lowestPlayer.name .. " eliminated (" .. lowest .. ")! Round " .. s.elimRound .. " active.", "WARN")
     end
 
@@ -653,7 +719,8 @@ function Engine:NudgeCurrentPlayer()
     if s.phase ~= "LIVE" then return end
 
     local target = s.currentTurn or s.opponent
-    if s.tab == "GROUP" and s.groupMode == "ELIMINATION" and s.elimStage == "ELIM_ROUND" then
+    local mode = s.activeMode or s.tab
+    if mode == "GROUP" and s.groupMode == "ELIMINATION" and s.elimStage == "ELIM_ROUND" then
         local pending = self:GetPendingElimPlayers()
         if #pending == 0 then return end
         local names = {}
@@ -677,8 +744,8 @@ function Engine:NudgeCurrentPlayer()
     local cap = tonumber(s.currentCap) or 1000
     local msg = string.format("[DeathRoll] Hey %s, you're up! Please /roll %d", target, cap)
 
-    if s.tab == "GROUP" then
-        NS.SafeSendChat(msg, s.groupChannel)
+    if (s.activeMode or s.tab) == "GROUP" then
+        local gch = self:GetGroupChannel(); if gch then NS.SafeSendChat(msg, gch) end
     else
         if NS.IsInInstanceGroup() or IsInRaid() or IsInGroup() then
             local ch = NS.GetBestGroupChannel()
@@ -695,7 +762,7 @@ end
 
 function Engine:SkipAFKPlayer()
     local s = self.state
-    if s.phase ~= "LIVE" or s.tab ~= "GROUP" then return end
+    if s.phase ~= "LIVE" or (s.activeMode or s.tab) ~= "GROUP" then return end
 
     local kickedName = nil
     if s.groupMode == "ELIMINATION" and s.elimStage == "ELIM_ROUND" then
@@ -726,7 +793,7 @@ function Engine:SkipAFKPlayer()
         end
         self:AdvanceGroupTurn()
         s.turnStartTime = GetTime()
-        NS.SafeSendChat(string.format("[DeathRoll] Continuing! %s is up: /roll %d", s.currentTurn, s.currentCap), s.groupChannel)
+        NS.SafeSendChat(string.format("[DeathRoll] Continuing! %s is up: /roll %d", s.currentTurn, s.currentCap), NS.GetActiveGroupOnlyChannel())
     end
 
     self:SetNotice("Skipped AFK player: " .. tostring(kickedName), "WARN")
@@ -770,8 +837,9 @@ function Engine:HandleSystemRoll(roller, roll, minR, maxR)
     if s.phase ~= "LIVE" then return end
     if minR ~= 1 then return end
 
-    if s.tab == "DUEL" and s.dropInListening then
-        if maxR ~= s.startCap then return end
+    local activeMode = s.activeMode or s.tab
+    if activeMode == "DUEL" and s.dropInListening then
+        if maxR ~= s.currentCap then return end
         local me = NS.GetPlayerName()
         if NS.SamePlayer(roller, me) then
             s.currentCap = roll
@@ -794,7 +862,7 @@ function Engine:HandleSystemRoll(roller, roll, minR, maxR)
         end
     end
 
-    if s.tab == "DUEL" then
+    if activeMode == "DUEL" then
         local me = NS.GetPlayerName()
         local isMe = NS.SamePlayer(roller, me)
         local isOpp = s.opponent and NS.SamePlayer(roller, s.opponent)
@@ -839,10 +907,13 @@ function Engine:HandleSystemRoll(roller, roll, minR, maxR)
                     s.currentTurn = roller -- loser of previous round starts next round
                     s.turnStartTime = GetTime()
                     self:SetNotice(string.format("%s takes the round! Series: %d - %d (Bo3). Next: /roll %d", roundWinner, s.bo3MyWins, s.bo3OppWins, s.startCap), "OK")
-                    if NS.db and NS.db.announceChat then
-                        local ch = NS.GetBestGroupChannel()
-                        if ch then
-                            NS.SafeSendChat(string.format("[DeathRoll Bo3] %s rolled 1! Score: %s %d - %d %s. Next round: /roll %d", roller, me, s.bo3MyWins, s.bo3OppWins, s.opponent, s.startCap), ch)
+                    if s.isHost ~= false then
+                        local scoreMsg = string.format("[DeathRoll Bo3] %s rolled 1! Score: %s %d - %d %s. Next round: /roll %d", roller, me, s.bo3MyWins, s.bo3OppWins, s.opponent, s.startCap)
+                        if NS.IsInInstanceGroup() or IsInRaid() or IsInGroup() then
+                            local ch = NS.GetBestGroupChannel()
+                            if ch then NS.SafeSendChat(scoreMsg, ch) end
+                        elseif s.opponentWhisper or s.opponent then
+                            NS.SafeSendChat(scoreMsg, "WHISPER", s.opponentWhisper or s.opponent)
                         end
                     end
                     if NS.UI and NS.UI.RefreshAll then NS.UI:RefreshAll() end
@@ -864,7 +935,7 @@ function Engine:HandleSystemRoll(roller, roll, minR, maxR)
             if NS.UI and NS.UI.RefreshAll then NS.UI:RefreshAll() end
         end
 
-    elseif s.tab == "GROUP" then
+    elseif activeMode == "GROUP" then
         -- Elimination Round stage: every alive player rolls 1-startCap once
         if s.groupMode == "ELIMINATION" and s.elimStage == "ELIM_ROUND" then
             if maxR ~= s.startCap then return end
@@ -927,7 +998,7 @@ function Engine:HandleSystemRoll(roller, roll, minR, maxR)
                         NS.SafeSendChat(string.format(
                             "[DeathRoll] %s rolled 1 and is ELIMINATED! %s starts fresh: /roll %d",
                             roller, s.currentTurn, s.startCap
-                        ), s.groupChannel)
+                        ), NS.GetActiveGroupOnlyChannel())
                     end
                     if NS.UI and NS.UI.RefreshAll then NS.UI:RefreshAll() end
                 end
@@ -936,7 +1007,7 @@ function Engine:HandleSystemRoll(roller, roll, minR, maxR)
             s.currentCap = roll
             self:AdvanceGroupTurn()
             if NS.db and NS.db.announceChat then
-                NS.SafeSendChat(string.format("[DeathRoll] %s's turn: /roll %d", s.currentTurn, s.currentCap), s.groupChannel)
+                NS.SafeSendChat(string.format("[DeathRoll] %s's turn: /roll %d", s.currentTurn, s.currentCap), NS.GetActiveGroupOnlyChannel())
             end
             if NS.UI and NS.UI.RefreshAll then NS.UI:RefreshAll() end
         end
@@ -981,10 +1052,20 @@ function Engine:FinishDuel(winner, loser)
 
     NS.PlaySoundSafe(SOUNDKIT and (iWon and SOUNDKIT.UI_EPICLOOT_TOAST or SOUNDKIT.IG_QUEST_ABANDON))
 
-    if NS.db and NS.db.announceChat then
-        local ch = NS.GetBestGroupChannel()
-        if ch then
-            NS.SafeSendChat(string.format("[DeathRoll] %s rolled 1! %s wins %s!", loser, winner, NS.FormatGold(s.wager)), ch)
+    if s.isHost ~= false then
+        local winMsg
+        if s.bestOf3 then
+            local wScore = iWon and (s.bo3MyWins or 2) or (s.bo3OppWins or 2)
+            local lScore = iWon and (s.bo3OppWins or 0) or (s.bo3MyWins or 0)
+            winMsg = string.format("[DeathRoll] WINNER (Best of 3): %s wins %s from %s (%d-%d)!", winner, NS.FormatGold(s.wager), loser, wScore, lScore)
+        else
+            winMsg = string.format("[DeathRoll] WINNER: %s wins %s from %s (%s rolled 1)!", winner, NS.FormatGold(s.wager), loser, loser)
+        end
+        if NS.IsInInstanceGroup() or IsInRaid() or IsInGroup() then
+            local ch = NS.GetBestGroupChannel()
+            if ch then NS.SafeSendChat(winMsg, ch) end
+        elseif s.opponentWhisper or s.opponent then
+            NS.SafeSendChat(winMsg, "WHISPER", s.opponentWhisper or s.opponent)
         end
     end
 
@@ -996,13 +1077,14 @@ function Engine:FinishGroupLastStanding(winner)
     local s = self.state
     local me = NS.GetPlayerName()
     local iWon = NS.SamePlayer(winner, me)
-    local pot = s.wager * math.max(1, (#s.roster - 1))
+    local gw = s.groupWager or 1
+    local pot = gw * math.max(1, (#s.roster - 1))
 
     s.phase = "PAYOUT"
     s.currentCap = 1
     s.winner = winner
     s.loser = "Table"
-    s.payoutSummary = string.format("%s wins %s (%s each)", winner, NS.FormatGold(pot), NS.FormatGold(s.wager))
+    s.payoutSummary = string.format("%s wins %s (%s each)", winner, NS.FormatGold(pot), NS.FormatGold(gw))
 
     local modeShort = (s.groupMode == "ELIMINATION") and "Group (Elim)" or "Group (LOS)"
     if iWon then
@@ -1011,11 +1093,11 @@ function Engine:FinishGroupLastStanding(winner)
             if not NS.SamePlayer(p.name, me) then
                 local e = NS.RecordMatch({
                     opponent = p.name,
-                    wager = s.wager,
+                    wager = gw,
                     cap = s.startCap,
                     won = true,
                     mode = modeShort,
-                    paid = (s.wager == 0),
+                    paid = (gw == 0),
                     rolls = s.rollCount,
                 })
                 s.activeLedgerId = e and e.id or s.activeLedgerId
@@ -1024,20 +1106,24 @@ function Engine:FinishGroupLastStanding(winner)
     else
         local e = NS.RecordMatch({
             opponent = winner,
-            wager = s.wager,
+            wager = gw,
             cap = s.startCap,
             won = false,
             mode = modeShort,
-            paid = (s.wager == 0),
+            paid = (gw == 0),
             rolls = s.rollCount,
         })
         s.activeLedgerId = e and e.id or nil
     end
 
-    NS.SafeSendChat(string.format(
-        "[DeathRoll] %s is the WINNER! Everyone pays %s (%s total pot)!",
-        winner, NS.FormatGold(s.wager), NS.FormatGold(pot)
-    ), s.groupChannel)
+    NS.PlaySoundSafe(SOUNDKIT and (iWon and SOUNDKIT.UI_EPICLOOT_TOAST or SOUNDKIT.IG_QUEST_ABANDON))
+    local ch = self:GetGroupChannel()
+    if ch then
+        NS.SafeSendChat(string.format(
+            "[DeathRoll] %s is the WINNER! Everyone pays %s (%s total pot)!",
+            winner, NS.FormatGold(gw), NS.FormatGold(pot)
+        ), ch)
+    end
     if NS.UI and NS.UI.RefreshAll then NS.UI:RefreshAll() end
 end
 
@@ -1045,24 +1131,25 @@ function Engine:FinishGroupLoserPaysAll(loser)
     local s = self.state
     local me = NS.GetPlayerName()
     local iLost = NS.SamePlayer(loser, me)
-    local total = s.wager * math.max(1, (#s.roster - 1))
+    local gw = s.groupWager or 1
+    local total = gw * math.max(1, (#s.roster - 1))
 
     s.phase = "PAYOUT"
     s.currentCap = 1
     s.winner = "Table"
     s.loser = loser
-    s.payoutSummary = string.format("%s pays %s to everyone (%s total)", loser, NS.FormatGold(s.wager), NS.FormatGold(total))
+    s.payoutSummary = string.format("%s pays %s to everyone (%s total)", loser, NS.FormatGold(gw), NS.FormatGold(total))
 
     if iLost then
         for _, p in ipairs(s.roster) do
             if not NS.SamePlayer(p.name, me) then
                 local e = NS.RecordMatch({
                     opponent = p.name,
-                    wager = s.wager,
+                    wager = gw,
                     cap = s.startCap,
                     won = false,
                     mode = "Group (LPA)",
-                    paid = (s.wager == 0),
+                    paid = (gw == 0),
                     rolls = s.rollCount,
                 })
                 s.activeLedgerId = e and e.id or s.activeLedgerId
@@ -1071,27 +1158,30 @@ function Engine:FinishGroupLoserPaysAll(loser)
     else
         local e = NS.RecordMatch({
             opponent = loser,
-            wager = s.wager,
+            wager = gw,
             cap = s.startCap,
             won = true,
             mode = "Group (LPA)",
-            paid = (s.wager == 0),
+            paid = (gw == 0),
             rolls = s.rollCount,
         })
         s.activeLedgerId = e and e.id or nil
     end
 
-    NS.SafeSendChat(string.format(
-        "[DeathRoll] %s rolled 1 and pays %s to every player (%s total)!",
-        loser, NS.FormatGold(s.wager), NS.FormatGold(total)
-    ), s.groupChannel)
+    local ch = self:GetGroupChannel()
+    if ch then
+        NS.SafeSendChat(string.format(
+            "[DeathRoll] %s rolled 1 and pays %s to every player (%s total)!",
+            loser, NS.FormatGold(gw), NS.FormatGold(total)
+        ), ch)
+    end
     if NS.UI and NS.UI.RefreshAll then NS.UI:RefreshAll() end
 end
 
 --------------------------------------------------------------------------------
 -- Chat Listener (Group "1" to Join + Optional "deathroll 50g" Detector)
 --------------------------------------------------------------------------------
-function Engine:HandleChatMessage(msg, sender)
+function Engine:HandleChatMessage(msg, sender, event)
     local safeMsg = NS.SafeString(msg)
     local safeSender = NS.StripRealm(sender)
     if not safeMsg or not safeSender then return end
@@ -1109,12 +1199,39 @@ function Engine:HandleChatMessage(msg, sender)
         end
     end
 
-    if NS.db and NS.db.autoDetectChat and self.state.phase == "SETUP" and not NS.SamePlayer(safeSender, NS.GetPlayerName()) then
-        local lower = trimmed:lower()
+    if self.state.phase ~= "SETUP" or NS.SamePlayer(safeSender, NS.GetPlayerName()) then
+        return
+    end
+
+    local lower = trimmed:lower()
+    -- Skip if we already received a direct addon INVITE from this player moments ago
+    if self.lastAddonInviteSender and NS.SamePlayer(self.lastAddonInviteSender, safeSender) and (GetTime() - (self.lastAddonInviteTime or 0)) < 4.0 then
+        return
+    end
+
+    -- Always recognize explicit "[DeathRoll] Challenging <You/YourName> for ..." addon challenges
+    local targetInMsg = trimmed:match("^%[DeathRoll%]%s+Challenging%s+(.-)%s+for%s+")
+    if targetInMsg then
+        local isForMe = (event == "CHAT_MSG_WHISPER" and targetInMsg:lower() == "you") or NS.SamePlayer(targetInMsg, NS.GetPlayerName())
+        if isForMe then
+            local gold = tonumber(lower:match("for%s+(%d+)%s*g")) or tonumber(lower:match("(%d+)%s*g")) or 0
+            local cap = tonumber(lower:match("%(1%-(%d+)%)")) or self.state.startCap or 1000
+            local bo3 = (lower:find("best of 3", 1, true) ~= nil) or (lower:find("(bo3)", 1, true) ~= nil)
+            if NS.UI and NS.UI.ShowInviteToast then
+                NS.UI:ShowInviteToast(safeSender, gold, cap, true, bo3, NS.SafeString(sender))
+                NS.PlaySoundSafe(SOUNDKIT and SOUNDKIT.TELL_MESSAGE)
+            end
+            return
+        end
+    end
+
+    if NS.db and NS.db.autoDetectChat then
         if lower:find("deathroll") or lower:find("death roll") or lower:match("^dr%s+") then
             local gold = tonumber(lower:match("(%d+)%s*g")) or tonumber(lower:match("death%s*roll%s+(%d+)")) or tonumber(lower:match("^dr%s+(%d+)"))
+            local cap = tonumber(lower:match("%(1%-(%d+)%)")) or self.state.startCap or 1000
+            local bo3 = (lower:find("best of 3", 1, true) ~= nil) or (lower:find("bo3", 1, true) ~= nil)
             if gold and gold > 0 and NS.UI and NS.UI.ShowInviteToast then
-                NS.UI:ShowInviteToast(safeSender, gold, self.state.startCap, true)
+                NS.UI:ShowInviteToast(safeSender, gold, cap, true, bo3, NS.SafeString(sender))
             end
         end
     end
@@ -1125,16 +1242,18 @@ end
 --------------------------------------------------------------------------------
 function Engine:Init()
     if NS.db then
-        self.state.wager = NS.db.defaultWager or 100
+        self.state.wager = math.min(NS.MAX_WAGER or 25, NS.db.defaultWager or 10)
         self.state.startCap = NS.db.defaultCap or 1000
         self.state.currentCap = self.state.startCap
         self.state.groupMode = NS.db.groupMode or "LAST_STANDING"
-        self.state.groupChannel = NS.db.groupChannel or "PARTY"
+        self.state.groupWager = 1
+        self.state.groupChannel = NS.GetActiveGroupOnlyChannel()
     end
 
     local f = CreateFrame("Frame")
     f:RegisterEvent("CHAT_MSG_SYSTEM")
     f:RegisterEvent("PLAYER_TARGET_CHANGED")
+    f:RegisterEvent("GROUP_ROSTER_UPDATE")
     f:RegisterEvent("CHAT_MSG_INSTANCE_CHAT")
     f:RegisterEvent("CHAT_MSG_INSTANCE_CHAT_LEADER")
     f:RegisterEvent("CHAT_MSG_PARTY")
@@ -1152,8 +1271,10 @@ function Engine:Init()
             end
         elseif event == "PLAYER_TARGET_CHANGED" then
             Engine:SyncOpponentFromTarget()
+        elseif event == "GROUP_ROSTER_UPDATE" then
+            if NS.UI and NS.UI.RefreshAll then NS.UI:RefreshAll() end
         else
-            Engine:HandleChatMessage(arg1, arg2)
+            Engine:HandleChatMessage(arg1, arg2, event)
         end
     end)
 
