@@ -1,0 +1,1296 @@
+local _, NS = ...
+
+local UI = {}
+NS.UI = UI
+UI.hiddenForCombat = false
+
+--------------------------------------------------------------------------------
+-- Modern Dark-Glass Palette & Widget Helpers
+--------------------------------------------------------------------------------
+local C = {
+    bg         = { 0.05, 0.06, 0.09, 0.94 },
+    card       = { 0.08, 0.10, 0.15, 0.92 },
+    cardActive = { 0.10, 0.14, 0.22, 0.96 },
+    border     = { 0.18, 0.22, 0.30, 1.00 },
+    gold       = { 0.96, 0.77, 0.32, 1.00 },
+    cyan       = { 0.22, 0.74, 0.97, 1.00 },
+    emerald    = { 0.20, 0.83, 0.60, 1.00 },
+    amber      = { 0.98, 0.75, 0.14, 1.00 },
+    crimson    = { 0.97, 0.44, 0.44, 1.00 },
+    muted      = { 0.58, 0.64, 0.72, 1.00 },
+    text       = { 0.95, 0.96, 0.98, 1.00 },
+}
+
+local FLAT_BACKDROP = {
+    bgFile = "Interface\\Buttons\\WHITE8X8",
+    edgeFile = "Interface\\Buttons\\WHITE8X8",
+    edgeSize = 1,
+}
+
+local function ApplyGlass(frame, bg, border)
+    frame:SetBackdrop(FLAT_BACKDROP)
+    local b = bg or C.card
+    local e = border or C.border
+    frame:SetBackdropColor(b[1], b[2], b[3], b[4])
+    frame:SetBackdropBorderColor(e[1], e[2], e[3], e[4])
+end
+
+local function CreateButton(parent, width, height, label, bg, border)
+    local btn = CreateFrame("Button", nil, parent, BackdropTemplateMixin and "BackdropTemplate")
+    btn:SetSize(width, height)
+    ApplyGlass(btn, bg or { 0.12, 0.15, 0.22, 0.95 }, border or C.border)
+    btn.bgNormal = bg or { 0.12, 0.15, 0.22, 0.95 }
+    btn.borderNormal = border or C.border
+
+    local fs = btn:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    fs:SetPoint("CENTER")
+    fs:SetText(label or "")
+    btn.text = fs
+
+    btn:SetScript("OnEnter", function(self)
+        if self:IsEnabled() then
+            self:SetBackdropBorderColor(C.cyan[1], C.cyan[2], C.cyan[3], 1)
+        end
+    end)
+    btn:SetScript("OnLeave", function(self)
+        local br = self.borderNormal
+        self:SetBackdropBorderColor(br[1], br[2], br[3], br[4])
+    end)
+    return btn
+end
+
+local function CreateInput(parent, width, height, numeric)
+    local eb = CreateFrame("EditBox", nil, parent, BackdropTemplateMixin and "BackdropTemplate")
+    eb:SetSize(width, height)
+    ApplyGlass(eb, { 0.04, 0.05, 0.08, 0.98 }, C.border)
+    eb:SetFontObject("GameFontHighlightSmall")
+    eb:SetTextInsets(8, 8, 0, 0)
+    eb:SetAutoFocus(false)
+    if numeric then eb:SetNumeric(true) end
+    eb:SetScript("OnEscapePressed", function(self) self:ClearFocus() end)
+    eb:SetScript("OnEnterPressed", function(self) self:ClearFocus() end)
+    return eb
+end
+
+local function SetToggleStyle(btn, active, activeLabel, inactiveLabel)
+    if active then
+        btn:SetBackdropColor(0.18, 0.24, 0.36, 0.98)
+        btn:SetBackdropBorderColor(C.gold[1], C.gold[2], C.gold[3], 1)
+        btn.borderNormal = C.gold
+        btn.text:SetText("|cFFFFD100" .. activeLabel .. "|r")
+    else
+        btn:SetBackdropColor(0.10, 0.12, 0.18, 0.92)
+        btn:SetBackdropBorderColor(C.border[1], C.border[2], C.border[3], 1)
+        btn.borderNormal = C.border
+        btn.text:SetText("|cFF94A3B8" .. (inactiveLabel or activeLabel) .. "|r")
+    end
+end
+
+--------------------------------------------------------------------------------
+-- Main Window Construction
+--------------------------------------------------------------------------------
+function UI:CreateMainWindow()
+    local f = CreateFrame("Frame", "DevilsDenDeathRollerMainFrame", UIParent, BackdropTemplateMixin and "BackdropTemplate")
+    f:SetSize(360, 452)
+    f:SetPoint("CENTER")
+    f:SetMovable(true)
+    f:EnableMouse(true)
+    f:SetClampedToScreen(true)
+    f:RegisterForDrag("LeftButton")
+    f:SetFrameStrata("HIGH")
+    f:SetToplevel(true)
+    ApplyGlass(f, C.bg, C.border)
+
+    f:SetScript("OnDragStart", function(self) self:StartMoving() end)
+    f:SetScript("OnDragStop", function(self)
+        self:StopMovingOrSizing()
+        local p, _, rp, x, y = self:GetPoint()
+        if NS.db then NS.db.point = { p, rp, x, y } end
+    end)
+
+    tinsert(UISpecialFrames, "DevilsDenDeathRollerMainFrame")
+
+    if NS.db and NS.db.point then
+        f:ClearAllPoints()
+        f:SetPoint(NS.db.point[1], UIParent, NS.db.point[2], NS.db.point[3], NS.db.point[4])
+    end
+
+    local accent = f:CreateTexture(nil, "OVERLAY")
+    accent:SetPoint("TOPLEFT", 1, -1)
+    accent:SetPoint("TOPRIGHT", -1, -1)
+    accent:SetHeight(2)
+    accent:SetColorTexture(C.gold[1], C.gold[2], C.gold[3], 0.9)
+
+    local title = f:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    title:SetPoint("TOPLEFT", 14, -12)
+    title:SetText("|cFFFFD100Devils Den|r |cFFF1F5F9Death Roller|r")
+
+    -- Sync Status Pill (crisp Texture dot — no missing-glyph Unicode characters)
+    local syncPill = CreateFrame("Frame", nil, f, BackdropTemplateMixin and "BackdropTemplate")
+    syncPill:SetSize(92, 18)
+    syncPill:SetPoint("RIGHT", f, "TOPRIGHT", -34, -18)
+    ApplyGlass(syncPill, C.card, C.border)
+    syncPill.dot = syncPill:CreateTexture(nil, "OVERLAY")
+    syncPill.dot:SetSize(6, 6)
+    syncPill.dot:SetPoint("LEFT", 8, 0)
+    syncPill.dot:SetColorTexture(C.muted[1], C.muted[2], C.muted[3], 1)
+    syncPill.text = syncPill:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    syncPill.text:SetPoint("LEFT", syncPill.dot, "RIGHT", 6, 0)
+    f.syncPill = syncPill
+
+    local closeBtn = CreateButton(f, 20, 20, "×", { 0.15, 0.10, 0.12, 0.9 }, C.border)
+    closeBtn:SetPoint("TOPRIGHT", -10, -8)
+    closeBtn:SetScript("OnClick", function() f:Hide() end)
+
+    -- Navigation Tabs
+    local tabBar = CreateFrame("Frame", nil, f)
+    tabBar:SetPoint("TOPLEFT", 12, -36)
+    tabBar:SetPoint("TOPRIGHT", -12, -36)
+    tabBar:SetHeight(26)
+
+    f.tabs = {}
+    local tabDefs = {
+        { id = "DUEL",     label = NS.L.TAB_DUEL },
+        { id = "GROUP",    label = NS.L.TAB_GROUP },
+        { id = "LEDGER",   label = NS.L.TAB_LEDGER },
+        { id = "SETTINGS", label = NS.L.TAB_SETTINGS },
+    }
+    local tabW = 81
+    for i, def in ipairs(tabDefs) do
+        local tb = CreateButton(tabBar, tabW, 24, def.label)
+        tb:SetPoint("LEFT", (i - 1) * (tabW + 4), 0)
+        tb:SetScript("OnClick", function()
+            if NS.Engine.state.phase == "LIVE" and (def.id == "DUEL" or def.id == "GROUP") and def.id ~= NS.Engine.state.tab then
+                NS.Engine:SetNotice("Finish or cancel the active roll before switching modes.", "WARN")
+                return
+            end
+            NS.Engine.state.tab = def.id
+            if def.id == "DUEL" and NS.Engine.state.phase == "SETUP" then
+                NS.Engine:SyncOpponentFromTarget(false)
+            end
+            UI:RefreshAll()
+        end)
+        f.tabs[def.id] = tb
+    end
+
+    -- Notice Banner
+    local noticeBar = CreateFrame("Frame", nil, f, BackdropTemplateMixin and "BackdropTemplate")
+    noticeBar:SetPoint("TOPLEFT", 12, -68)
+    noticeBar:SetPoint("TOPRIGHT", -12, -68)
+    noticeBar:SetHeight(24)
+    ApplyGlass(noticeBar, C.card, C.border)
+    noticeBar.text = noticeBar:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    noticeBar.text:SetPoint("LEFT", 8, 0)
+    noticeBar.text:SetPoint("RIGHT", -8, 0)
+    noticeBar.text:SetJustifyH("LEFT")
+    noticeBar:Hide()
+    f.noticeBar = noticeBar
+
+    -- Content Container
+    local content = CreateFrame("Frame", nil, f)
+    content:SetPoint("TOPLEFT", 12, -70)
+    content:SetPoint("BOTTOMRIGHT", -12, 14)
+    f.content = content
+
+    self.main = f
+    self:BuildDuelSetupPanel(content)
+    self:BuildGroupSetupPanel(content)
+    self:BuildLiveRollPanel(content)
+    self:BuildPayoutPanel(content)
+    self:BuildLedgerPanel(content)
+    self:BuildSettingsPanel(content)
+
+    f:Hide()
+end
+
+--------------------------------------------------------------------------------
+-- STATE 1A: 1v1 SETUP PANEL (with H2H Rivalry Badge + Best of 3 Toggle)
+--------------------------------------------------------------------------------
+function UI:BuildDuelSetupPanel(parent)
+    local p = CreateFrame("Frame", nil, parent)
+    p:SetAllPoints()
+
+    local oppCard = CreateFrame("Frame", nil, p, BackdropTemplateMixin and "BackdropTemplate")
+    oppCard:SetPoint("TOPLEFT", 0, -4)
+    oppCard:SetPoint("TOPRIGHT", 0, -4)
+    oppCard:SetHeight(84)
+    ApplyGlass(oppCard, C.card, C.border)
+
+    local oppLbl = oppCard:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    oppLbl:SetPoint("TOPLEFT", 10, -8)
+    oppLbl:SetText("OPPONENT (auto-fills from target)")
+    oppLbl:SetTextColor(C.muted[1], C.muted[2], C.muted[3])
+
+    local oppInput = CreateInput(oppCard, 196, 26, false)
+    oppInput:SetPoint("TOPLEFT", 10, -26)
+    oppInput:SetScript("OnEditFocusLost", function(self)
+        local txt = self:GetText()
+        if txt and txt ~= "" then NS.Engine:SetOpponent(txt) else NS.Engine:SetOpponent(nil) end
+    end)
+    p.oppInput = oppInput
+
+    local targetBtn = CreateButton(oppCard, 56, 26, NS.L.BTN_TARGET)
+    targetBtn:SetPoint("LEFT", oppInput, "RIGHT", 6, 0)
+    targetBtn:SetScript("OnClick", function() p.oppInput:ClearFocus(); NS.Engine:SyncOpponentFromTarget(true) end)
+
+    local clearBtn = CreateButton(oppCard, 52, 26, NS.L.BTN_ANY)
+    clearBtn:SetPoint("LEFT", targetBtn, "RIGHT", 4, 0)
+    clearBtn:SetScript("OnClick", function() p.oppInput:ClearFocus(); NS.Engine:SetOpponent(nil) end)
+
+    local oppHint = oppCard:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    oppHint:SetPoint("BOTTOMLEFT", 10, 8)
+    oppHint:SetPoint("BOTTOMRIGHT", -10, 8)
+    oppHint:SetJustifyH("LEFT")
+    oppHint:SetTextColor(C.muted[1], C.muted[2], C.muted[3])
+    p.oppHint = oppHint
+
+    -- Bet, Cap & Format Card
+    local betCard = CreateFrame("Frame", nil, p, BackdropTemplateMixin and "BackdropTemplate")
+    betCard:SetPoint("TOPLEFT", oppCard, "BOTTOMLEFT", 0, -10)
+    betCard:SetPoint("TOPRIGHT", oppCard, "BOTTOMRIGHT", 0, -10)
+    betCard:SetHeight(164)
+    ApplyGlass(betCard, C.card, C.border)
+
+    local betLbl = betCard:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    betLbl:SetPoint("TOPLEFT", 10, -8)
+    betLbl:SetText("WAGER (GOLD)")
+    betLbl:SetTextColor(C.gold[1], C.gold[2], C.gold[3])
+
+    local wagerInput = CreateInput(betCard, 145, 26, true)
+    wagerInput:SetPoint("TOPLEFT", 10, -26)
+    wagerInput:SetScript("OnEditFocusLost", function(self) NS.Engine:SetWager(self:GetText()) end)
+    p.wagerInput = wagerInput
+
+    local capLbl = betCard:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    capLbl:SetPoint("TOPLEFT", 174, -8)
+    capLbl:SetText("STARTING ROLL")
+    capLbl:SetTextColor(C.cyan[1], C.cyan[2], C.cyan[3])
+
+    local capInput = CreateInput(betCard, 152, 26, true)
+    capInput:SetPoint("TOPLEFT", 174, -26)
+    capInput:SetScript("OnEditFocusLost", function(self) NS.Engine:SetStartCap(self:GetText()) end)
+    p.capInput = capInput
+
+    local presets = { 10, 25, 50, 100, 500, 1000 }
+    for i, val in ipairs(presets) do
+        local chip = CreateButton(betCard, 49, 22, val .. "g")
+        chip:SetPoint("TOPLEFT", 10 + (i - 1) * 53, -60)
+        chip:SetScript("OnClick", function() NS.Engine:SetWager(val) end)
+    end
+
+    local capPresets = { 100, 500, 1000, 10000 }
+    local capQuickLbl = betCard:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    capQuickLbl:SetPoint("TOPLEFT", 10, -94)
+    capQuickLbl:SetText("Cap:")
+    capQuickLbl:SetTextColor(C.muted[1], C.muted[2], C.muted[3])
+    for i, val in ipairs(capPresets) do
+        local chip = CreateButton(betCard, 66, 22, "1-" .. val)
+        chip:SetPoint("TOPLEFT", 44 + (i - 1) * 70, -90)
+        chip:SetScript("OnClick", function() NS.Engine:SetStartCap(val) end)
+    end
+
+    -- Best of 1 vs Best of 3 Toggle
+    local bo1Btn = CreateButton(betCard, 155, 22, "Single Round")
+    bo1Btn:SetPoint("BOTTOMLEFT", 10, 10)
+    bo1Btn:SetScript("OnClick", function()
+        NS.Engine.state.bestOf3 = false
+        UI:RefreshAll()
+    end)
+    p.bo1Btn = bo1Btn
+
+    local bo3Btn = CreateButton(betCard, 155, 22, "Best of 3")
+    bo3Btn:SetPoint("BOTTOMRIGHT", -10, 10)
+    bo3Btn:SetScript("OnClick", function()
+        NS.Engine.state.bestOf3 = true
+        UI:RefreshAll()
+    end)
+    p.bo3Btn = bo3Btn
+
+    local startBtn = CreateButton(p, 336, 40, "CHALLENGE (AUTO-SYNC)", { 0.14, 0.45, 0.72, 0.96 }, C.cyan)
+    startBtn:SetPoint("BOTTOMLEFT", 0, 34)
+    startBtn.text:SetFontObject("GameFontNormal")
+    startBtn:SetScript("OnClick", function() NS.Engine:StartDuelChallenge(false) end)
+    p.startBtn = startBtn
+
+    local hostBtn = CreateButton(p, 336, 26, "Start Direct Host Mode (No-Addon Opponent)", C.card, C.border)
+    hostBtn:SetPoint("BOTTOMLEFT", 0, 2)
+    hostBtn:SetScript("OnClick", function() NS.Engine:StartDuelChallenge(true) end)
+    p.hostBtn = hostBtn
+
+    self.duelSetupPanel = p
+end
+
+--------------------------------------------------------------------------------
+-- STATE 1B: GROUP / RAID TABLE SETUP PANEL (3 Modes + Rules + 30s Lobby)
+--------------------------------------------------------------------------------
+function UI:BuildGroupSetupPanel(parent)
+    local p = CreateFrame("Frame", nil, parent)
+    p:SetAllPoints()
+
+    local topCard = CreateFrame("Frame", nil, p, BackdropTemplateMixin and "BackdropTemplate")
+    topCard:SetPoint("TOPLEFT", 0, -4)
+    topCard:SetPoint("TOPRIGHT", 0, -4)
+    topCard:SetHeight(100)
+    ApplyGlass(topCard, C.card, C.border)
+
+    -- 3 Ruleset Buttons with persistent active highlight
+    local losBtn = CreateButton(topCard, 102, 24, "Last Standing")
+    losBtn:SetPoint("TOPLEFT", 10, -10)
+    losBtn:SetScript("OnClick", function()
+        NS.Engine.state.groupMode = "LAST_STANDING"
+        if NS.db then NS.db.groupMode = "LAST_STANDING" end
+        UI:RefreshAll()
+    end)
+    p.losBtn = losBtn
+
+    local lpaBtn = CreateButton(topCard, 106, 24, "Loser Pays All")
+    lpaBtn:SetPoint("LEFT", losBtn, "RIGHT", 4, 0)
+    lpaBtn:SetScript("OnClick", function()
+        NS.Engine.state.groupMode = "LOSER_PAYS_ALL"
+        if NS.db then NS.db.groupMode = "LOSER_PAYS_ALL" end
+        UI:RefreshAll()
+    end)
+    p.lpaBtn = lpaBtn
+
+    local elimBtn = CreateButton(topCard, 100, 24, "Elimination")
+    elimBtn:SetPoint("LEFT", lpaBtn, "RIGHT", 4, 0)
+    elimBtn:SetScript("OnClick", function()
+        NS.Engine.state.groupMode = "ELIMINATION"
+        if NS.db then NS.db.groupMode = "ELIMINATION" end
+        UI:RefreshAll()
+    end)
+    p.elimBtn = elimBtn
+
+    local wagerLbl = topCard:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    wagerLbl:SetPoint("TOPLEFT", 10, -44)
+    wagerLbl:SetText("Bet:")
+    wagerLbl:SetTextColor(C.gold[1], C.gold[2], C.gold[3])
+
+    local wagerIn = CreateInput(topCard, 72, 22, true)
+    wagerIn:SetPoint("LEFT", wagerLbl, "RIGHT", 6, 0)
+    wagerIn:SetScript("OnEditFocusLost", function(self) NS.Engine:SetWager(self:GetText()) end)
+    p.wagerIn = wagerIn
+
+    local capLbl = topCard:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    capLbl:SetPoint("LEFT", wagerIn, "RIGHT", 12, 0)
+    capLbl:SetText("Cap:")
+    capLbl:SetTextColor(C.cyan[1], C.cyan[2], C.cyan[3])
+
+    local capIn = CreateInput(topCard, 72, 22, true)
+    capIn:SetPoint("LEFT", capLbl, "RIGHT", 6, 0)
+    capIn:SetScript("OnEditFocusLost", function(self) NS.Engine:SetStartCap(self:GetText()) end)
+    p.capIn = capIn
+
+    local chBtn = CreateButton(topCard, 66, 22, "PARTY")
+    chBtn:SetPoint("TOPRIGHT", -10, -40)
+    chBtn:SetScript("OnClick", function()
+        local cur = NS.Engine.state.groupChannel
+        local nxt = (cur == "PARTY" and "RAID") or (cur == "RAID" and "GUILD") or "PARTY"
+        NS.Engine.state.groupChannel = nxt
+        if NS.db then NS.db.groupChannel = nxt end
+        UI:RefreshAll()
+    end)
+    p.chBtn = chBtn
+
+    local addTargetBtn = CreateButton(topCard, 78, 22, NS.L.BTN_ADD_TARGET)
+    addTargetBtn:SetPoint("BOTTOMLEFT", 10, 8)
+    addTargetBtn:SetScript("OnClick", function()
+        if NS.SafeUnitIsPlayer("target") then
+            local disp = NS.GetUnitFullNames("target")
+            local cls = NS.SafeUnitClass("target")
+            if disp then NS.Engine:AddToRoster(disp, cls) end
+        end
+    end)
+
+    local rulesBtn = CreateButton(topCard, 66, 22, NS.L.BTN_RULES, { 0.18, 0.16, 0.10, 0.95 }, C.gold)
+    rulesBtn:SetPoint("LEFT", addTargetBtn, "RIGHT", 6, 0)
+    rulesBtn:SetScript("OnClick", function() NS.Engine:PostGroupRules() end)
+
+    local openBtn = CreateButton(topCard, 160, 22, NS.L.BTN_OPEN_LOBBY, { 0.14, 0.45, 0.72, 0.95 }, C.cyan)
+    openBtn:SetPoint("BOTTOMRIGHT", -10, 8)
+    openBtn:SetScript("OnClick", function() NS.Engine:OpenGroupLobby() end)
+    p.openBtn = openBtn
+
+    -- Roster Card
+    local rosterCard = CreateFrame("Frame", nil, p, BackdropTemplateMixin and "BackdropTemplate")
+    rosterCard:SetPoint("TOPLEFT", topCard, "BOTTOMLEFT", 0, -8)
+    rosterCard:SetPoint("BOTTOMRIGHT", 0, 44)
+    ApplyGlass(rosterCard, C.card, C.border)
+
+    local rHeader = rosterCard:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    rHeader:SetPoint("TOPLEFT", 10, -8)
+    rHeader:SetText("TABLE PLAYERS")
+    rHeader:SetTextColor(C.muted[1], C.muted[2], C.muted[3])
+    p.rHeader = rHeader
+
+    p.rosterRows = {}
+    for i = 1, 8 do
+        local row = CreateFrame("Frame", nil, rosterCard, BackdropTemplateMixin and "BackdropTemplate")
+        row:SetSize(152, 22)
+        local col = (i - 1) % 2
+        local r = math.floor((i - 1) / 2)
+        row:SetPoint("TOPLEFT", 10 + col * 160, -28 - r * 26)
+        ApplyGlass(row, C.cardActive, C.border)
+
+        row.nameText = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        row.nameText:SetPoint("LEFT", 8, 0)
+        row.nameText:SetPoint("RIGHT", -22, 0)
+        row.nameText:SetJustifyH("LEFT")
+
+        row.removeBtn = CreateButton(row, 18, 18, "×", { 0.25, 0.10, 0.12, 0.9 }, C.border)
+        row.removeBtn:SetPoint("RIGHT", -2, 0)
+        row.removeBtn:SetScript("OnClick", function()
+            if row.playerName then NS.Engine:RemoveFromRoster(row.playerName) end
+        end)
+
+        row:Hide()
+        p.rosterRows[i] = row
+    end
+
+    local startGrpBtn = CreateButton(p, 336, 36, NS.L.BTN_LOCK_START, { 0.13, 0.52, 0.38, 0.96 }, C.emerald)
+    startGrpBtn:SetPoint("BOTTOMLEFT", 0, 2)
+    startGrpBtn.text:SetFontObject("GameFontNormal")
+    startGrpBtn:SetScript("OnClick", function() NS.Engine:StartGroupMatch() end)
+    p.startGrpBtn = startGrpBtn
+
+    self.groupSetupPanel = p
+end
+
+--------------------------------------------------------------------------------
+-- STATE 2: LIVE ROLL PANEL (with Nudge + Group AFK Skip/Kick)
+--------------------------------------------------------------------------------
+function UI:BuildLiveRollPanel(parent)
+    local p = CreateFrame("Frame", nil, parent)
+    p:SetAllPoints()
+
+    local hero = CreateFrame("Frame", nil, p, BackdropTemplateMixin and "BackdropTemplate")
+    hero:SetPoint("TOPLEFT", 0, -4)
+    hero:SetPoint("TOPRIGHT", 0, -4)
+    hero:SetHeight(126)
+    ApplyGlass(hero, C.card, C.border)
+    p.hero = hero
+
+    local potLbl = hero:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    potLbl:SetPoint("TOPLEFT", 12, -10)
+    p.potLbl = potLbl
+
+    local oddsLbl = hero:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    oddsLbl:SetPoint("TOPRIGHT", -12, -10)
+    p.oddsLbl = oddsLbl
+
+    local capText = hero:CreateFontString(nil, "OVERLAY", "GameFontNormalHuge")
+    capText:SetPoint("CENTER", 0, 2)
+    capText:SetText("1,000")
+    p.capText = capText
+
+    local turnSub = hero:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    turnSub:SetPoint("BOTTOM", 0, 24)
+    p.turnSub = turnSub
+
+    local barBg = CreateFrame("Frame", nil, hero, BackdropTemplateMixin and "BackdropTemplate")
+    barBg:SetPoint("BOTTOMLEFT", 12, 10)
+    barBg:SetPoint("BOTTOMRIGHT", -12, 10)
+    barBg:SetHeight(8)
+    ApplyGlass(barBg, { 0.03, 0.04, 0.06, 1 }, C.border)
+
+    local barFill = barBg:CreateTexture(nil, "OVERLAY")
+    barFill:SetPoint("TOPLEFT", 1, -1)
+    barFill:SetPoint("BOTTOMLEFT", 1, 1)
+    barFill:SetWidth(308)
+    barFill:SetColorTexture(C.cyan[1], C.cyan[2], C.cyan[3], 0.95)
+    p.barFill = barFill
+    p.barBg = barBg
+
+    local histCard = CreateFrame("Frame", nil, p, BackdropTemplateMixin and "BackdropTemplate")
+    histCard:SetPoint("TOPLEFT", hero, "BOTTOMLEFT", 0, -8)
+    histCard:SetPoint("BOTTOMRIGHT", 0, 84)
+    ApplyGlass(histCard, C.card, C.border)
+
+    local hTitle = histCard:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    hTitle:SetPoint("TOPLEFT", 10, -8)
+    hTitle:SetText("RECENT ROLLS")
+    hTitle:SetTextColor(C.muted[1], C.muted[2], C.muted[3])
+
+    p.histLines = {}
+    for i = 1, 5 do
+        local fs = histCard:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        fs:SetPoint("TOPLEFT", 10, -24 - (i - 1) * 18)
+        fs:SetPoint("TOPRIGHT", -10, -24 - (i - 1) * 18)
+        fs:SetJustifyH("LEFT")
+        p.histLines[i] = fs
+    end
+
+    local rollBtn = CreateButton(p, 336, 44, "ROLL 1 - 1000", { 0.14, 0.48, 0.78, 0.98 }, C.cyan)
+    rollBtn:SetPoint("BOTTOMLEFT", 0, 34)
+    rollBtn.text:SetFontObject("GameFontNormalLarge")
+    rollBtn:SetScript("OnClick", function() NS.Engine:DoMyRoll() end)
+    p.rollBtn = rollBtn
+
+    local nudgeBtn = CreateButton(p, 110, 26, "Nudge", { 0.32, 0.24, 0.08, 0.96 }, C.amber)
+    nudgeBtn:SetPoint("BOTTOMLEFT", 0, 4)
+    nudgeBtn:SetScript("OnClick", function() NS.Engine:NudgeCurrentPlayer() end)
+    p.nudgeBtn = nudgeBtn
+
+    local skipBtn = CreateButton(p, 108, 26, "Kick AFK", { 0.30, 0.12, 0.14, 0.95 }, C.crimson)
+    skipBtn:SetPoint("LEFT", nudgeBtn, "RIGHT", 4, 0)
+    skipBtn:SetScript("OnClick", function() NS.Engine:SkipAFKPlayer() end)
+    p.skipBtn = skipBtn
+
+    local cancelBtn = CreateButton(p, 110, 26, NS.L.BTN_CANCEL_MATCH, C.card, C.border)
+    cancelBtn:SetPoint("BOTTOMRIGHT", 0, 4)
+    cancelBtn:SetScript("OnClick", function()
+        local opp = NS.Engine.state.opponentWhisper or NS.Engine.state.opponent
+        if NS.Engine.state.syncMode == "SYNCED" and opp then
+            NS.Comm:SendWhisper(opp, "CANCEL")
+        end
+        NS.Engine:ResetToSetup(true)
+    end)
+    p.cancelBtn = cancelBtn
+
+    self.livePanel = p
+end
+
+--------------------------------------------------------------------------------
+-- STATE 3: PAYOUT PANEL (with Double or Nothing + Open Trade)
+--------------------------------------------------------------------------------
+function UI:BuildPayoutPanel(parent)
+    local p = CreateFrame("Frame", nil, parent)
+    p:SetAllPoints()
+
+    local banner = CreateFrame("Frame", nil, p, BackdropTemplateMixin and "BackdropTemplate")
+    banner:SetPoint("TOPLEFT", 0, -10)
+    banner:SetPoint("TOPRIGHT", 0, -10)
+    banner:SetHeight(140)
+    ApplyGlass(banner, C.card, C.gold)
+    p.banner = banner
+
+    local headline = banner:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
+    headline:SetPoint("TOP", 0, -22)
+    p.headline = headline
+
+    local summary = banner:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+    summary:SetPoint("CENTER", 0, -4)
+    p.summary = summary
+
+    local sub = banner:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    sub:SetPoint("BOTTOM", 0, 18)
+    sub:SetTextColor(C.muted[1], C.muted[2], C.muted[3])
+    p.sub = sub
+
+    local tradeBtn = CreateButton(p, 336, 36, NS.L.BTN_OPEN_TRADE, { 0.13, 0.52, 0.38, 0.96 }, C.emerald)
+    tradeBtn:SetPoint("TOP", banner, "BOTTOM", 0, -14)
+    tradeBtn.text:SetFontObject("GameFontNormal")
+    tradeBtn:SetScript("OnClick", function()
+        local s = NS.Engine.state
+        local target = NS.SamePlayer(s.winner, NS.GetPlayerName()) and s.loser or s.winner
+        if target == "Table" then target = s.opponent end
+        NS.Trade:OpenTradeWith(target)
+    end)
+    p.tradeBtn = tradeBtn
+
+    local doubleBtn = CreateButton(p, 336, 32, "Double or Nothing (2x)", { 0.32, 0.24, 0.08, 0.96 }, C.gold)
+    doubleBtn:SetPoint("TOP", tradeBtn, "BOTTOM", 0, -8)
+    doubleBtn:SetScript("OnClick", function() NS.Engine:DoubleOrNothing() end)
+    p.doubleBtn = doubleBtn
+
+    local paidBtn = CreateButton(p, 164, 30, NS.L.BTN_MARK_PAID, C.card, C.border)
+    paidBtn:SetPoint("TOPLEFT", doubleBtn, "BOTTOMLEFT", 0, -8)
+    paidBtn:SetScript("OnClick", function()
+        if NS.Engine.state.activeLedgerId then
+            NS.MarkEntryPaid(NS.Engine.state.activeLedgerId)
+        end
+        NS.Engine:ResetToSetup(true)
+    end)
+    p.paidBtn = paidBtn
+
+    local rematchBtn = CreateButton(p, 164, 30, NS.L.BTN_REMATCH, { 0.14, 0.45, 0.72, 0.96 }, C.cyan)
+    rematchBtn:SetPoint("TOPRIGHT", doubleBtn, "BOTTOMRIGHT", 0, -8)
+    rematchBtn:SetScript("OnClick", function() NS.Engine:ResetToSetup(true) end)
+    p.rematchBtn = rematchBtn
+
+    self.payoutPanel = p
+end
+
+--------------------------------------------------------------------------------
+-- LEDGER TAB (History | Net Debts | Session Leaderboard)
+--------------------------------------------------------------------------------
+function UI:BuildLedgerPanel(parent)
+    local p = CreateFrame("Frame", nil, parent)
+    p:SetAllPoints()
+
+    local kpi = CreateFrame("Frame", nil, p, BackdropTemplateMixin and "BackdropTemplate")
+    kpi:SetPoint("TOPLEFT", 0, -4)
+    kpi:SetPoint("TOPRIGHT", 0, -4)
+    kpi:SetHeight(52)
+    ApplyGlass(kpi, C.card, C.border)
+
+    p.kpiRecord = kpi:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+    p.kpiRecord:SetPoint("LEFT", 12, 6)
+
+    p.kpiNet = kpi:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+    p.kpiNet:SetPoint("RIGHT", -12, 6)
+
+    p.kpiSub = kpi:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    p.kpiSub:SetPoint("BOTTOMLEFT", 12, 7)
+    p.kpiSub:SetTextColor(C.muted[1], C.muted[2], C.muted[3])
+
+    -- Sub-tabs: History | Net Debts | Session
+    p.subTabs = {}
+    local subs = {
+        { id = "HISTORY", label = "History" },
+        { id = "DEBTS",   label = "Net Debts" },
+        { id = "SESSION", label = "Session" },
+    }
+    for i, def in ipairs(subs) do
+        local b = CreateButton(p, 108, 22, def.label)
+        b:SetPoint("TOPLEFT", (i - 1) * 114, -62)
+        b:SetScript("OnClick", function()
+            NS.Engine.state.ledgerSubTab = def.id
+            UI:RefreshLedger()
+        end)
+        p.subTabs[def.id] = b
+    end
+
+    local listCard = CreateFrame("Frame", nil, p, BackdropTemplateMixin and "BackdropTemplate")
+    listCard:SetPoint("TOPLEFT", 0, -90)
+    listCard:SetPoint("BOTTOMRIGHT", 0, 32)
+    ApplyGlass(listCard, C.card, C.border)
+
+    p.rows = {}
+    for i = 1, 8 do
+        local row = CreateFrame("Frame", nil, listCard)
+        row:SetPoint("TOPLEFT", 8, -8 - (i - 1) * 26)
+        row:SetPoint("TOPRIGHT", -8, -8 - (i - 1) * 26)
+        row:SetHeight(22)
+
+        row.left = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        row.left:SetPoint("LEFT", 0, 0)
+
+        row.right = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        row.right:SetPoint("RIGHT", 0, 0)
+
+        row.tradeBtn = CreateButton(row, 46, 18, "Trade", { 0.13, 0.45, 0.34, 0.95 }, C.emerald)
+        row.tradeBtn:SetPoint("RIGHT", -46, 0)
+        row.tradeBtn:Hide()
+
+        row.settleBtn = CreateButton(row, 42, 18, "Paid", C.cardActive, C.gold)
+        row.settleBtn:SetPoint("RIGHT", 0, 0)
+        row.settleBtn:Hide()
+
+        p.rows[i] = row
+    end
+
+    local postBtn = CreateButton(p, 140, 24, "Post to Chat", { 0.14, 0.45, 0.72, 0.95 }, C.cyan)
+    postBtn:SetPoint("BOTTOMLEFT", 0, 2)
+    postBtn:SetScript("OnClick", function()
+        if NS.Engine.state.ledgerSubTab == "DEBTS" then
+            NS.PostDebtsToChat()
+        else
+            NS.PostSessionToChat()
+        end
+    end)
+    p.postBtn = postBtn
+
+    local clearBtn = CreateButton(p, 110, 24, NS.L.BTN_CLEAR_LEDGER, { 0.28, 0.10, 0.12, 0.9 }, C.crimson)
+    clearBtn:SetPoint("BOTTOMRIGHT", 0, 2)
+    clearBtn:SetScript("OnClick", function() NS.ClearLedger() end)
+
+    self.ledgerPanel = p
+end
+
+function UI:RefreshLedger()
+    if not self.ledgerPanel or not NS.db then return end
+    local p = self.ledgerPanel
+    local sub = NS.Engine.state.ledgerSubTab or "HISTORY"
+
+    SetToggleStyle(p.subTabs.HISTORY, sub == "HISTORY", "History")
+    SetToggleStyle(p.subTabs.DEBTS, sub == "DEBTS", "Net Debts")
+    SetToggleStyle(p.subTabs.SESSION, sub == "SESSION", "Session")
+
+    local st = (sub == "SESSION") and NS.session or (NS.db.stats or {})
+    local w = st.wins or 0
+    local l = st.losses or 0
+    local total = w + l
+    local wr = total > 0 and math.floor((w / total) * 100 + 0.5) or 0
+    local net = st.netGold or 0
+    local netColor = net >= 0 and "|cFF34D399+" or "|cFFF87171"
+
+    p.kpiRecord:SetText(string.format("%s: |cFF34D399%dW|r - |cFFF87171%dL|r (%d%%)", sub == "SESSION" and "Session" or "All-Time", w, l, wr))
+    p.kpiNet:SetText("Net: " .. netColor .. NS.FormatGold(net) .. "|r")
+    if sub == "SESSION" then
+        p.kpiSub:SetText(string.format("Session games played: %d", NS.session.games or 0))
+        p.postBtn.text:SetText("Post Session Board")
+    elseif sub == "DEBTS" then
+        local debts = NS.GetNetDebts()
+        p.kpiSub:SetText(string.format("Open tabs: %d player%s (auto-netted across rounds)", #debts, #debts == 1 and "" or "s"))
+        p.postBtn.text:SetText("Post Open Tabs")
+    else
+        p.kpiSub:SetText(string.format("Best Win: %s   |   Worst Loss: %s", NS.FormatGold(st.biggestWin or 0), NS.FormatGold(st.biggestLoss or 0)))
+        p.postBtn.text:SetText("Post Session Board")
+    end
+
+    for i = 1, 8 do
+        local row = p.rows[i]
+        row.tradeBtn:Hide()
+        row.settleBtn:Hide()
+        row.right:Show()
+
+        if sub == "HISTORY" then
+            local item = NS.db.ledger[i]
+            if item then
+                local badge = item.won and "|cFF34D399WIN|r" or "|cFFF87171LOSS|r"
+                local paidTag = item.paid and "|cFF34D399[Paid]|r" or "|cFFF5C451[Open]|r"
+                row.left:SetText(string.format("%s  %s |cFF94A3B8(%s)|r", badge, tostring(item.opponent or "?"), tostring(item.mode or "1v1")))
+                row.right:SetText(string.format("%s %s", NS.FormatGold(item.wager), paidTag))
+                row:Show()
+            else
+                row:Hide()
+            end
+
+        elseif sub == "DEBTS" then
+            local debts = NS.GetNetDebts()
+            local d = debts[i]
+            if d then
+                row.right:Hide()
+                if d.netGold > 0 then
+                    row.left:SetText(string.format("%s owes |cFF34D399%s|r", d.opponent, NS.FormatGold(d.netGold)))
+                else
+                    row.left:SetText(string.format("Owe %s |cFFF87171%s|r", d.opponent, NS.FormatGold(math.abs(d.netGold))))
+                end
+                row.tradeBtn:Show()
+                row.tradeBtn:SetScript("OnClick", function() NS.Trade:OpenTradeWith(d.opponent) end)
+                row.settleBtn:Show()
+                row.settleBtn:SetScript("OnClick", function() NS.SettleDebtWith(d.opponent) end)
+                row:Show()
+            elseif i == 1 then
+                row.left:SetText("|cFF64748BAll tabs are settled!|r")
+                row.right:SetText("")
+                row:Show()
+            else
+                row:Hide()
+            end
+
+        elseif sub == "SESSION" then
+            local slist = NS.GetSessionList()
+            local sp = slist[i]
+            if sp then
+                local nc = sp.netGold >= 0 and "|cFF34D399+" or "|cFFF87171"
+                row.left:SetText(string.format("%s  |cFF94A3B8(%dW-%dL)|r", sp.name, sp.wins, sp.losses))
+                row.right:SetText(nc .. NS.FormatGold(sp.netGold) .. "|r")
+                row:Show()
+            elseif i == 1 then
+                row.left:SetText("|cFF64748BNo games played this session yet.|r")
+                row.right:SetText("")
+                row:Show()
+            else
+                row:Hide()
+            end
+        end
+    end
+end
+
+--------------------------------------------------------------------------------
+-- SETTINGS TAB (All Optional Features Opt-In / Default OFF)
+--------------------------------------------------------------------------------
+function UI:BuildSettingsPanel(parent)
+    local p = CreateFrame("Frame", nil, parent)
+    p:SetAllPoints()
+
+    local card = CreateFrame("Frame", nil, p, BackdropTemplateMixin and "BackdropTemplate")
+    card:SetPoint("TOPLEFT", 0, -4)
+    card:SetPoint("BOTTOMRIGHT", 0, 4)
+    ApplyGlass(card, C.card, C.border)
+
+    local opts = {
+        { key = "announceChat",      label = NS.L.OPT_ANNOUNCE },
+        { key = "autoDetectChat",    label = NS.L.OPT_AUTODETECT },
+        { key = "soundEffects",      label = NS.L.OPT_SOUNDS },
+        { key = "turnTimerEnabled",  label = NS.L.OPT_TIMER },
+        { key = "autoHideInCombat",  label = "Auto-hide window in combat (reopens after fight)" },
+        { key = "showMinimapButton", label = NS.L.OPT_MINIMAP },
+    }
+
+    p.checks = {}
+    for i, opt in ipairs(opts) do
+        local cb = CreateFrame("CheckButton", nil, card, "UICheckButtonTemplate")
+        cb:SetPoint("TOPLEFT", 12, -14 - (i - 1) * 32)
+        cb:SetSize(24, 24)
+        local lbl = card:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        lbl:SetPoint("LEFT", cb, "RIGHT", 6, 0)
+        lbl:SetText(opt.label)
+        cb:SetScript("OnClick", function(self)
+            if not NS.db then return end
+            NS.db[opt.key] = self:GetChecked() and true or false
+            if opt.key == "showMinimapButton" and UI.UpdateMinimapVisibility then
+                UI:UpdateMinimapVisibility()
+            end
+        end)
+        p.checks[opt.key] = cb
+    end
+
+    local ver = card:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    ver:SetPoint("BOTTOMLEFT", 14, 14)
+    ver:SetTextColor(C.muted[1], C.muted[2], C.muted[3])
+    ver:SetText("Devils Den Death Roller v" .. NS.VERSION .. " by Angry Jesus  |  /dr")
+
+    self.settingsPanel = p
+end
+
+--------------------------------------------------------------------------------
+-- Floating Invite & Group Join Toasts
+--------------------------------------------------------------------------------
+function UI:ShowInviteToast(challenger, wager, cap, isChatInvite)
+    if not self.inviteToast then
+        local t = CreateFrame("Frame", "DevilsDenDeathRollerInviteToast", UIParent, BackdropTemplateMixin and "BackdropTemplate")
+        t:SetSize(296, 96)
+        t:SetPoint("TOP", UIParent, "TOP", 0, -130)
+        t:SetFrameStrata("DIALOG")
+        ApplyGlass(t, C.bg, C.gold)
+
+        t.title = t:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+        t.title:SetPoint("TOP", 0, -10)
+
+        t.desc = t:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        t.desc:SetPoint("TOP", 0, -30)
+
+        t.acceptBtn = CreateButton(t, 126, 26, "Accept", { 0.13, 0.52, 0.38, 0.96 }, C.emerald)
+        t.acceptBtn:SetPoint("BOTTOMLEFT", 14, 12)
+
+        t.declineBtn = CreateButton(t, 126, 26, "Decline", { 0.30, 0.12, 0.14, 0.95 }, C.crimson)
+        t.declineBtn:SetPoint("BOTTOMRIGHT", -14, 12)
+
+        self.inviteToast = t
+    end
+
+    local t = self.inviteToast
+    t.title:SetText("|cFFFFD100Death Roll Challenge!|r")
+    t.desc:SetText(string.format("%s wants to roll 1-%d for |cFFFFD100%s|r", challenger, cap or 1000, NS.FormatGold(wager or 100)))
+    t.acceptBtn.text:SetText("Accept")
+    t.declineBtn.text:SetText("Decline")
+    t.acceptBtn:SetScript("OnClick", function()
+        t:Hide()
+        NS.Engine:AcceptIncomingInvite(challenger, wager, cap, isChatInvite)
+    end)
+    t.declineBtn:SetScript("OnClick", function()
+        t:Hide()
+        NS.Engine:DeclineIncomingInvite(challenger, isChatInvite)
+    end)
+    t:Show()
+end
+
+function UI:ShowGroupJoinToast(host, wager, cap, mode, channel)
+    if not self.inviteToast then self:ShowInviteToast(host, wager, cap, false) end
+    local t = self.inviteToast
+    local modeLabel = (mode == "LOSER_PAYS_ALL" and "Loser Pays All") or (mode == "ELIMINATION" and "Elimination") or "Last Standing"
+    t.title:SetText("|cFFFFD100Group Death Roll Table!|r")
+    t.desc:SetText(string.format("%s (%s): %s | 1-%d", host, modeLabel, NS.FormatGold(wager or 100), cap or 1000))
+    t.acceptBtn.text:SetText("Join Table")
+    t.acceptBtn:SetScript("OnClick", function()
+        t:Hide()
+        NS.Comm:SendGroup(channel, "GRP_JOIN")
+        NS.SafeSendChat("1", channel)
+        NS.Print("Joined " .. host .. "'s Death Roll table!")
+    end)
+    t.declineBtn.text:SetText("Dismiss")
+    t.declineBtn:SetScript("OnClick", function() t:Hide() end)
+    t:Show()
+end
+
+--------------------------------------------------------------------------------
+-- Minimap Toggle Button (Original 128x128 TGA Icon)
+--------------------------------------------------------------------------------
+function UI:CreateMinimapButton()
+    if not Minimap then return end
+    local btn = CreateFrame("Button", "DevilsDenDeathRollerMinimapBtn", Minimap)
+    btn:SetSize(31, 31)
+    btn:SetFrameStrata("MEDIUM")
+    btn:SetFrameLevel(8)
+    btn:SetHighlightTexture("Interface\\Minimap\\UI-Minimap-ZoomButton-Highlight")
+
+    -- Standard Blizzard circular dark backing
+    local bg = btn:CreateTexture(nil, "BACKGROUND")
+    bg:SetSize(20, 20)
+    bg:SetPoint("CENTER", 0, 1)
+    bg:SetTexture("Interface\\Minimap\\UI-Minimap-Background")
+
+    -- 6-sided die icon neatly centered inside the circular rim
+    local iconTex = btn:CreateTexture(nil, "ARTWORK")
+    iconTex:SetSize(20, 20)
+    iconTex:SetPoint("CENTER", 0, 1)
+    iconTex:SetTexture("Interface\\AddOns\\DevilsDenDeathRoller\\Media\\Icon")
+    if type(btn.CreateMaskTexture) == "function" and type(iconTex.AddMaskTexture) == "function" then
+        local mask = btn:CreateMaskTexture()
+        mask:SetTexture("Interface\\CharacterFrame\\TempPortraitAlphaMask", "CLAMPTOBLACKADDITIVE", "CLAMPTOBLACKADDITIVE")
+        mask:SetAllPoints(iconTex)
+        iconTex:AddMaskTexture(mask)
+    end
+
+    -- Standard Blizzard circular minimap ring border
+    local border = btn:CreateTexture(nil, "OVERLAY")
+    border:SetSize(53, 53)
+    border:SetPoint("TOPLEFT", 0, 0)
+    border:SetTexture("Interface\\Minimap\\MiniMap-TrackingBorder")
+
+    local function UpdatePos()
+        local angle = math.rad((NS.db and NS.db.minimapAngle) or 215)
+        local radius = ((Minimap:GetWidth() or 140) / 2) + 5
+        btn:ClearAllPoints()
+        btn:SetPoint("CENTER", Minimap, "CENTER", math.cos(angle) * radius, math.sin(angle) * radius)
+    end
+    UpdatePos()
+
+    btn:RegisterForDrag("LeftButton")
+    btn:SetScript("OnDragStart", function(self)
+        self:LockHighlight()
+        self:SetScript("OnUpdate", function()
+            local mx, my = Minimap:GetCenter()
+            local cx, cy = GetCursorPosition()
+            local scale = Minimap:GetEffectiveScale()
+            local angle = math.deg(math.atan2((cy / scale) - my, (cx / scale) - mx))
+            if NS.db then NS.db.minimapAngle = angle end
+            UpdatePos()
+        end)
+    end)
+    btn:SetScript("OnDragStop", function(self)
+        self:UnlockHighlight()
+        self:SetScript("OnUpdate", nil)
+    end)
+    btn:SetScript("OnMouseDown", function() iconTex:SetPoint("CENTER", 1, 0) end)
+    btn:SetScript("OnMouseUp", function() iconTex:SetPoint("CENTER", 0, 1) end)
+    btn:SetScript("OnClick", function() UI:Toggle() end)
+    btn:SetScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_LEFT")
+        GameTooltip:AddLine("|cFFFFD100Devils Den Death Roller|r")
+        GameTooltip:AddLine("by Angry Jesus", 0.96, 0.77, 0.32)
+        GameTooltip:AddLine("Left-click to toggle. Drag along minimap rim to move.", 0.8, 0.85, 0.9)
+        GameTooltip:Show()
+    end)
+    btn:SetScript("OnLeave", function() GameTooltip:Hide() end)
+
+    self.minimapBtn = btn
+    self:UpdateMinimapVisibility()
+end
+
+function UI:UpdateMinimapVisibility()
+    if not self.minimapBtn then return end
+    if NS.db and NS.db.showMinimapButton then
+        self.minimapBtn:Show()
+    else
+        self.minimapBtn:Hide()
+    end
+end
+
+--------------------------------------------------------------------------------
+-- Master Refresh & Public API
+--------------------------------------------------------------------------------
+function UI:UpdateTurnTimer()
+    if not self.livePanel or not self.livePanel:IsShown() then return end
+    local s = NS.Engine.state
+    if s.phase ~= "LIVE" or not NS.db or not NS.db.turnTimerEnabled then return end
+    local limit = NS.db.turnTimerSeconds or 45
+    local rem = math.max(0, math.floor(limit - (GetTime() - (s.turnStartTime or GetTime()))))
+    local who = s.currentTurn or "Anyone"
+    local color = rem <= 10 and "|cFFF87171" or "|cFF94A3B8"
+    self.livePanel.turnSub:SetText(string.format("Turn: %s  %s(%ds)|r", who, color, rem))
+end
+
+function UI:RefreshAll()
+    if not self.main then return end
+    local s = NS.Engine.state
+
+    local pill = self.main.syncPill
+    if s.syncMode == "SYNCED" then
+        pill.dot:SetColorTexture(C.emerald[1], C.emerald[2], C.emerald[3], 1)
+        pill.text:SetText("|cFF34D399" .. NS.L.STATUS_SYNCED .. "|r")
+        pill:SetBackdropBorderColor(C.emerald[1], C.emerald[2], C.emerald[3], 0.9)
+    elseif s.syncMode == "HOST" then
+        pill.dot:SetColorTexture(C.amber[1], C.amber[2], C.amber[3], 1)
+        pill.text:SetText("|cFFF5C451" .. NS.L.STATUS_HOST .. "|r")
+        pill:SetBackdropBorderColor(C.amber[1], C.amber[2], C.amber[3], 0.9)
+    else
+        pill.dot:SetColorTexture(C.muted[1], C.muted[2], C.muted[3], 1)
+        pill.text:SetText("|cFF94A3B8" .. NS.L.STATUS_READY .. "|r")
+        pill:SetBackdropBorderColor(C.border[1], C.border[2], C.border[3], 1)
+    end
+
+    local openDebts = NS.GetNetDebts and #NS.GetNetDebts() or 0
+    if self.main.tabs.LEDGER then
+        self.main.tabs.LEDGER.text:SetText(openDebts > 0 and (NS.L.TAB_LEDGER .. " |cFFF5C451(" .. openDebts .. ")|r") or NS.L.TAB_LEDGER)
+    end
+
+    for id, tb in pairs(self.main.tabs) do
+        if id == s.tab then
+            tb:SetBackdropColor(0.16, 0.24, 0.36, 0.98)
+            tb:SetBackdropBorderColor(C.gold[1], C.gold[2], C.gold[3], 0.95)
+            tb.borderNormal = C.gold
+        else
+            tb:SetBackdropColor(0.10, 0.12, 0.18, 0.92)
+            tb:SetBackdropBorderColor(C.border[1], C.border[2], C.border[3], 1)
+            tb.borderNormal = C.border
+        end
+    end
+
+    local nb = self.main.noticeBar
+    if s.notice and s.notice ~= "" then
+        nb.text:SetText(s.notice)
+        local nc = (s.noticeColor == "ERR" and C.crimson) or (s.noticeColor == "WARN" and C.amber) or (s.noticeColor == "OK" and C.emerald) or C.cyan
+        nb:SetBackdropBorderColor(nc[1], nc[2], nc[3], 0.9)
+        nb:Show()
+        self.main.content:SetPoint("TOPLEFT", 12, -96)
+    else
+        nb:Hide()
+        self.main.content:SetPoint("TOPLEFT", 12, -70)
+    end
+
+    self.duelSetupPanel:Hide()
+    self.groupSetupPanel:Hide()
+    self.livePanel:Hide()
+    self.payoutPanel:Hide()
+    self.ledgerPanel:Hide()
+    self.settingsPanel:Hide()
+
+    if s.tab == "LEDGER" then
+        self:RefreshLedger()
+        self.ledgerPanel:Show()
+        return
+    elseif s.tab == "SETTINGS" then
+        for k, cb in pairs(self.settingsPanel.checks) do
+            cb:SetChecked(NS.db and NS.db[k] and true or false)
+        end
+        self.settingsPanel:Show()
+        return
+    end
+
+    if s.phase == "SETUP" or s.phase == "WAITING_ACCEPT" then
+        if s.tab == "DUEL" then
+            local p = self.duelSetupPanel
+            if not p.oppInput:HasFocus() then p.oppInput:SetText(s.opponent or "") end
+            if not p.wagerInput:HasFocus() then p.wagerInput:SetText(tostring(s.wager or 100)) end
+            if not p.capInput:HasFocus() then p.capInput:SetText(tostring(s.startCap or 1000)) end
+
+            SetToggleStyle(p.bo1Btn, not s.bestOf3, "Single Round")
+            SetToggleStyle(p.bo3Btn, s.bestOf3, "Best of 3")
+
+            if s.opponent and s.opponent ~= "" then
+                local h2h = NS.GetHeadToHead(s.opponent)
+                if h2h.total > 0 then
+                    local nc = h2h.netGold >= 0 and "|cFF34D399+" or "|cFFF87171"
+                    p.oppHint:SetText(string.format("%s  |  H2H: %dW-%dL (%s%s|r)", NS.ColorizeName(s.opponent, s.opponentClass), h2h.wins, h2h.losses, nc, NS.FormatGold(h2h.netGold)))
+                else
+                    p.oppHint:SetText("Locked: " .. NS.ColorizeName(s.opponent, s.opponentClass) .. "  |cFF64748B(New rival)|r")
+                end
+                p.startBtn.text:SetText(s.phase == "WAITING_ACCEPT" and "WAITING FOR ACCEPT..." or "CHALLENGE " .. s.opponent:upper())
+            else
+                p.oppHint:SetText("Leave blank for Drop-In Mode (first /roll locks in)")
+                p.startBtn.text:SetText("START DROP-IN LISTENING")
+            end
+            p:Show()
+        else
+            local p = self.groupSetupPanel
+            if not p.wagerIn:HasFocus() then p.wagerIn:SetText(tostring(s.wager or 100)) end
+            if not p.capIn:HasFocus() then p.capIn:SetText(tostring(s.startCap or 1000)) end
+            local chDisp = ((s.groupChannel == "PARTY" or s.groupChannel == "RAID") and NS.IsInInstanceGroup()) and "INSTANCE" or (s.groupChannel or "PARTY")
+            p.chBtn.text:SetText(chDisp == "INSTANCE_CHAT" and "INSTANCE" or chDisp)
+
+            SetToggleStyle(p.losBtn, s.groupMode == "LAST_STANDING", "Last Standing")
+            SetToggleStyle(p.lpaBtn, s.groupMode == "LOSER_PAYS_ALL", "Loser Pays All")
+            SetToggleStyle(p.elimBtn, s.groupMode == "ELIMINATION", "Elimination")
+
+            if s.groupOpen and (s.lobbyRemaining or 0) > 0 then
+                p.rHeader:SetText(string.format("TABLE PLAYERS (%d)  —  Starting in |cFFFFD100%ds|r", #s.roster, s.lobbyRemaining))
+                p.startGrpBtn.text:SetText(string.format("START NOW (%ds)", s.lobbyRemaining))
+                p.openBtn.text:SetText(NS.L.BTN_RESTART_LOBBY)
+            else
+                p.rHeader:SetText(string.format("TABLE PLAYERS (%d)", #s.roster))
+                p.startGrpBtn.text:SetText(NS.L.BTN_LOCK_START)
+                p.openBtn.text:SetText(NS.L.BTN_OPEN_LOBBY)
+            end
+
+            for i = 1, 8 do
+                local row = p.rosterRows[i]
+                local entry = s.roster[i]
+                if entry then
+                    row.playerName = entry.name
+                    row.nameText:SetText(NS.ColorizeName(entry.name, entry.classFile))
+                    row:Show()
+                else
+                    row.playerName = nil
+                    row:Hide()
+                end
+            end
+            p:Show()
+        end
+
+    elseif s.phase == "LIVE" then
+        local p = self.livePanel
+        local cap = tonumber(s.currentCap) or 1000
+        local startCap = math.max(2, tonumber(s.startCap) or 1000)
+        local odds = NS.Engine:GetDeathOddsPercent()
+
+        if s.tab == "DUEL" and s.bestOf3 then
+            p.potLbl:SetText(string.format("Wager: |cFFFFD100%s|r  (Bo3: %d-%d)", NS.FormatGold(s.wager), s.bo3MyWins or 0, s.bo3OppWins or 0))
+        else
+            p.potLbl:SetText("Wager: |cFFFFD100" .. NS.FormatGold(s.wager) .. "|r")
+        end
+
+        if s.tab == "GROUP" and s.groupMode == "ELIMINATION" and s.elimStage == "ELIM_ROUND" then
+            local pending = NS.Engine:GetPendingElimPlayers()
+            p.oddsLbl:SetText(string.format("Round %d (%d left)", s.elimRound or 1, #pending))
+            p.capText:SetText("1-" .. startCap)
+            p.barFill:SetWidth(math.max(10, (p.barBg:GetWidth() or 310) - 2))
+            p.barFill:SetColorTexture(C.gold[1], C.gold[2], C.gold[3], 0.95)
+            p.hero:SetBackdropBorderColor(C.gold[1], C.gold[2], C.gold[3], 0.85)
+        else
+            local oddsColor = (odds >= 10 and "|cFFF87171") or (odds >= 2 and "|cFFF5C451") or "|cFF38BDF8"
+            p.oddsLbl:SetText(string.format("Death: %s%.1f%%|r", oddsColor, odds))
+            p.capText:SetText(tostring(cap))
+
+            local ratio = math.log(math.max(1, cap)) / math.log(startCap)
+            ratio = math.max(0.03, math.min(1, ratio))
+            local maxW = math.max(10, (p.barBg:GetWidth() or 310) - 2)
+            p.barFill:SetWidth(maxW * ratio)
+            if cap <= 25 then
+                p.barFill:SetColorTexture(C.crimson[1], C.crimson[2], C.crimson[3], 0.98)
+                p.hero:SetBackdropBorderColor(C.crimson[1], C.crimson[2], C.crimson[3], 0.9)
+            elseif cap <= 150 then
+                p.barFill:SetColorTexture(C.amber[1], C.amber[2], C.amber[3], 0.95)
+                p.hero:SetBackdropBorderColor(C.amber[1], C.amber[2], C.amber[3], 0.85)
+            else
+                p.barFill:SetColorTexture(C.cyan[1], C.cyan[2], C.cyan[3], 0.95)
+                p.hero:SetBackdropBorderColor(C.border[1], C.border[2], C.border[3], 1)
+            end
+        end
+
+        if NS.Engine:IsMyTurn() then
+            if s.tab == "DUEL" and s.syncMode == "HOST" and (s.rollCount or 0) == 0 and s.opponent then
+                p.turnSub:SetText("|cFF34D399Roll first|r or wait for |cFFFFD100" .. tostring(s.opponent) .. "|r")
+            elseif s.tab == "GROUP" and s.groupMode == "ELIMINATION" and s.elimStage == "ELIM_ROUND" then
+                p.turnSub:SetText("|cFF34D399ELIMINATION ROUND — ROLL NOW!|r")
+            else
+                p.turnSub:SetText("|cFF34D399YOUR TURN TO ROLL!|r")
+            end
+            p.rollBtn:Enable()
+            p.rollBtn:SetBackdropColor(0.14, 0.50, 0.82, 0.98)
+            p.rollBtn:SetBackdropBorderColor(C.cyan[1], C.cyan[2], C.cyan[3], 1)
+            p.rollBtn.text:SetText("ROLL  1 - " .. cap)
+        else
+            local waitName = s.currentTurn or "players"
+            if s.tab == "GROUP" and s.groupMode == "ELIMINATION" and s.elimStage == "ELIM_ROUND" then
+                local pending = NS.Engine:GetPendingElimPlayers()
+                waitName = (pending[1] and pending[1].name) or "others"
+            end
+            p.turnSub:SetText("Waiting on |cFFFFD100" .. tostring(waitName) .. "|r...")
+            p.rollBtn:Disable()
+            p.rollBtn:SetBackdropColor(0.10, 0.12, 0.16, 0.8)
+            p.rollBtn:SetBackdropBorderColor(C.border[1], C.border[2], C.border[3], 0.8)
+            p.rollBtn.text:SetText("WAITING ON " .. tostring(waitName):upper())
+        end
+
+        -- Bottom controls: Nudge + Kick AFK (Group) + Cancel
+        local showNudge = false
+        if s.tab == "GROUP" and s.groupMode == "ELIMINATION" and s.elimStage == "ELIM_ROUND" then
+            showNudge = #NS.Engine:GetPendingElimPlayers() > 0
+        else
+            local nt = s.currentTurn or s.opponent
+            showNudge = nt and nt ~= "" and not NS.SamePlayer(nt, NS.GetPlayerName())
+        end
+
+        if showNudge and s.tab == "GROUP" then
+            p.nudgeBtn:Show()
+            p.nudgeBtn:SetWidth(110)
+            p.nudgeBtn.text:SetText("Nudge")
+            p.skipBtn:Show()
+            p.cancelBtn:SetWidth(110)
+        elseif showNudge then
+            p.nudgeBtn:Show()
+            p.nudgeBtn:SetWidth(164)
+            p.nudgeBtn.text:SetText("Nudge " .. tostring(s.currentTurn or s.opponent):sub(1, 14))
+            p.skipBtn:Hide()
+            p.cancelBtn:SetWidth(164)
+        else
+            p.nudgeBtn:Hide()
+            p.skipBtn:Hide()
+            p.cancelBtn:SetWidth(336)
+        end
+
+        for i = 1, 5 do
+            local h = s.rollHistory[i]
+            if h then
+                p.histLines[i]:SetText(string.format("%s rolled |cFFFFD100%d|r |cFF94A3B8(1-%d)|r", NS.ColorizeName(h.player, h.classFile), h.roll, h.cap))
+            else
+                p.histLines[i]:SetText(i == 1 and "|cFF64748BNo rolls yet...|r" or "")
+            end
+        end
+
+        p:Show()
+
+    elseif s.phase == "PAYOUT" then
+        local p = self.payoutPanel
+        local iWon = NS.SamePlayer(s.winner, NS.GetPlayerName())
+        if iWon then
+            p.headline:SetText("|cFF34D399YOU WON!|r")
+            p.banner:SetBackdropBorderColor(C.emerald[1], C.emerald[2], C.emerald[3], 1)
+        else
+            p.headline:SetText("|cFFF87171DEATH ROLL — YOU HIT 1!|r")
+            p.banner:SetBackdropBorderColor(C.crimson[1], C.crimson[2], C.crimson[3], 1)
+        end
+        p.summary:SetText(s.payoutSummary or "")
+        p.sub:SetText(string.format("Finished in %d rolls  |  Starting cap: 1-%d", s.rollCount or 0, s.startCap or 1000))
+        p.doubleBtn.text:SetText("Double or Nothing (" .. NS.FormatGold((tonumber(s.wager) or 10) * 2) .. ")")
+        p:Show()
+    end
+end
+
+function UI:ShowMain()
+    if self.main then
+        self.hiddenForCombat = false
+        if NS.Engine and NS.Engine.state.phase == "SETUP" and NS.Engine.state.tab == "DUEL" then
+            NS.Engine:SyncOpponentFromTarget(false)
+        end
+        self.main:Show()
+        self:RefreshAll()
+    end
+end
+
+function UI:Toggle()
+    if not self.main then return end
+    if self.main:IsShown() then
+        self.hiddenForCombat = false
+        self.main:Hide()
+    else
+        self:ShowMain()
+    end
+end
+
+function UI:ResetPosition()
+    if self.main then
+        self.main:ClearAllPoints()
+        self.main:SetPoint("CENTER")
+    end
+end
+
+function UI:Init()
+    self:CreateMainWindow()
+    self:CreateMinimapButton()
+    self:RefreshAll()
+
+    -- Opt-in Auto-Hide in Combat
+    local cf = CreateFrame("Frame")
+    cf:RegisterEvent("PLAYER_REGEN_DISABLED")
+    cf:RegisterEvent("PLAYER_REGEN_ENABLED")
+    cf:SetScript("OnEvent", function(_, event)
+        if not NS.db or not NS.db.autoHideInCombat or not UI.main then return end
+        if event == "PLAYER_REGEN_DISABLED" then
+            if UI.main:IsShown() then
+                UI.hiddenForCombat = true
+                UI.main:Hide()
+            end
+        elseif event == "PLAYER_REGEN_ENABLED" then
+            if UI.hiddenForCombat then
+                UI.hiddenForCombat = false
+                UI.main:Show()
+                UI:RefreshAll()
+            end
+        end
+    end)
+end

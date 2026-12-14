@@ -1,0 +1,12 @@
+package-as: DevilsDenDeathRoller
+
+manual-changelog:
+  filename: CHANGELOG.md
+  markup-type: markdown
+
+ignore:
+  - .github
+  - .gitignore
+  - .pkgmeta
+  - README.md
+  - LICENSE

@@ -1,0 +1,132 @@
+local _, NS = ...
+
+local L_EN = {
+    TAB_DUEL = "1v1",
+    TAB_GROUP = "Group",
+    TAB_LEDGER = "Ledger",
+    TAB_SETTINGS = "Settings",
+    STATUS_SYNCED = "SYNCED",
+    STATUS_HOST = "HOST",
+    STATUS_READY = "READY",
+    MODE_LOS = "Last One Standing",
+    MODE_LPA = "One Loser Pays All",
+    BTN_TARGET = "Target",
+    BTN_ANY = "Any",
+    BTN_ADD_TARGET = "+ Target",
+    BTN_RULES = "Rules",
+    BTN_OPEN_LOBBY = "Open Lobby (30s)",
+    BTN_RESTART_LOBBY = "Restart (30s)",
+    BTN_LOCK_START = "LOCK & START TABLE",
+    BTN_CANCEL_MATCH = "Cancel Match",
+    BTN_OPEN_TRADE = "Open Trade Window",
+    BTN_MARK_PAID = "Mark Paid",
+    BTN_REMATCH = "Rematch",
+    BTN_CLEAR_LEDGER = "Clear Ledger",
+    OPT_ANNOUNCE = "Post turn & result announcements in Party/Raid/Whisper",
+    OPT_AUTODETECT = "Detect \"deathroll <Xg>\" chat invites automatically",
+    OPT_SOUNDS = "Enable roll & victory sound effects",
+    OPT_TIMER = "Show 45s turn timer countdown during live rolls",
+    OPT_MINIMAP = "Show minimap toggle button",
+}
+
+local LOCALES = {
+    deDE = {
+        TAB_GROUP = "Gruppe", TAB_LEDGER = "Verlauf", TAB_SETTINGS = "Optionen",
+        STATUS_SYNCED = "SYNC", STATUS_READY = "BEREIT",
+        MODE_LOS = "Letzter Überlebender", MODE_LPA = "Verlierer zahlt alle",
+        BTN_TARGET = "Ziel", BTN_ANY = "Alle", BTN_ADD_TARGET = "+ Ziel", BTN_RULES = "Regeln",
+        BTN_OPEN_LOBBY = "Lobby öffnen (30s)", BTN_LOCK_START = "STARTEN",
+        BTN_CANCEL_MATCH = "Abbrechen", BTN_OPEN_TRADE = "Handel öffnen",
+        BTN_MARK_PAID = "Bezahlt", BTN_REMATCH = "Revanche", BTN_CLEAR_LEDGER = "Leeren",
+    },
+    frFR = {
+        TAB_GROUP = "Groupe", TAB_LEDGER = "Historique", TAB_SETTINGS = "Options",
+        STATUS_SYNCED = "SYNC", STATUS_READY = "PRÊT",
+        MODE_LOS = "Dernier survivant", MODE_LPA = "Le perdant paie tous",
+        BTN_TARGET = "Cible", BTN_ANY = "Tous", BTN_ADD_TARGET = "+ Cible", BTN_RULES = "Règles",
+        BTN_OPEN_LOBBY = "Ouvrir le salon (30s)", BTN_LOCK_START = "LANCER LA TABLE",
+        BTN_CANCEL_MATCH = "Annuler", BTN_OPEN_TRADE = "Ouvrir l'échange",
+        BTN_MARK_PAID = "Payé", BTN_REMATCH = "Revanche", BTN_CLEAR_LEDGER = "Effacer",
+    },
+    esES = {
+        TAB_GROUP = "Grupo", TAB_LEDGER = "Historial", TAB_SETTINGS = "Ajustes",
+        STATUS_SYNCED = "SYNC", STATUS_READY = "LISTO",
+        MODE_LOS = "Último en pie", MODE_LPA = "Perdedor paga a todos",
+        BTN_TARGET = "Objetivo", BTN_ANY = "Cualq.", BTN_ADD_TARGET = "+ Obj.", BTN_RULES = "Reglas",
+        BTN_OPEN_LOBBY = "Abrir sala (30s)", BTN_LOCK_START = "INICIAR MESA",
+        BTN_CANCEL_MATCH = "Cancelar", BTN_OPEN_TRADE = "Abrir comercio",
+        BTN_MARK_PAID = "Pagado", BTN_REMATCH = "Revancha", BTN_CLEAR_LEDGER = "Limpiar",
+    },
+    esMX = {
+        TAB_GROUP = "Grupo", TAB_LEDGER = "Historial", TAB_SETTINGS = "Ajustes",
+        STATUS_SYNCED = "SYNC", STATUS_READY = "LISTO",
+        MODE_LOS = "Último en pie", MODE_LPA = "Perdedor paga a todos",
+        BTN_TARGET = "Objetivo", BTN_ANY = "Cualq.", BTN_ADD_TARGET = "+ Obj.", BTN_RULES = "Reglas",
+        BTN_OPEN_LOBBY = "Abrir sala (30s)", BTN_LOCK_START = "INICIAR MESA",
+        BTN_CANCEL_MATCH = "Cancelar", BTN_OPEN_TRADE = "Abrir comercio",
+        BTN_MARK_PAID = "Pagado", BTN_REMATCH = "Revancha", BTN_CLEAR_LEDGER = "Limpiar",
+    },
+    ptBR = {
+        TAB_GROUP = "Grupo", TAB_LEDGER = "Histórico", TAB_SETTINGS = "Opções",
+        STATUS_SYNCED = "SYNC", STATUS_READY = "PRONTO",
+        MODE_LOS = "Último Sobrevivente", MODE_LPA = "Perdedor Paga Todos",
+        BTN_TARGET = "Alvo", BTN_ANY = "Qualq.", BTN_ADD_TARGET = "+ Alvo", BTN_RULES = "Regras",
+        BTN_OPEN_LOBBY = "Abrir Sala (30s)", BTN_LOCK_START = "INICIAR MESA",
+        BTN_CANCEL_MATCH = "Cancelar", BTN_OPEN_TRADE = "Abrir Troca",
+        BTN_MARK_PAID = "Pago", BTN_REMATCH = "Revanche", BTN_CLEAR_LEDGER = "Limpar",
+    },
+    ruRU = {
+        TAB_GROUP = "Группа", TAB_LEDGER = "История", TAB_SETTINGS = "Настройки",
+        STATUS_SYNCED = "СИНХР", STATUS_HOST = "ХОСТ", STATUS_READY = "ГОТОВ",
+        MODE_LOS = "Последний выживший", MODE_LPA = "Проигравший платит всем",
+        BTN_TARGET = "Цель", BTN_ANY = "Любой", BTN_ADD_TARGET = "+ Цель", BTN_RULES = "Правила",
+        BTN_OPEN_LOBBY = "Открыть стол (30с)", BTN_LOCK_START = "НАЧАТЬ ИГРУ",
+        BTN_CANCEL_MATCH = "Отмена", BTN_OPEN_TRADE = "Открыть обмен",
+        BTN_MARK_PAID = "Оплачено", BTN_REMATCH = "Реванш", BTN_CLEAR_LEDGER = "Очистить",
+    },
+    itIT = {
+        TAB_GROUP = "Gruppo", TAB_LEDGER = "Storico", TAB_SETTINGS = "Opzioni",
+        STATUS_SYNCED = "SYNC", STATUS_READY = "PRONTO",
+        MODE_LOS = "Ultimo rimasto", MODE_LPA = "Chi perde paga tutti",
+        BTN_TARGET = "Bersaglio", BTN_ANY = "Tutti", BTN_ADD_TARGET = "+ Bers.", BTN_RULES = "Regole",
+        BTN_OPEN_LOBBY = "Apri tavolo (30s)", BTN_LOCK_START = "AVVIA TAVOLO",
+        BTN_CANCEL_MATCH = "Annulla", BTN_OPEN_TRADE = "Apri scambio",
+        BTN_MARK_PAID = "Pagato", BTN_REMATCH = "Rivincita", BTN_CLEAR_LEDGER = "Cancella",
+    },
+    koKR = {
+        TAB_GROUP = "그룹", TAB_LEDGER = "기록", TAB_SETTINGS = "설정",
+        STATUS_SYNCED = "동기화", STATUS_HOST = "호스트", STATUS_READY = "준비",
+        MODE_LOS = "최후의 1인", MODE_LPA = "패자 전원 지급",
+        BTN_TARGET = "대상", BTN_ANY = "누구나", BTN_ADD_TARGET = "+ 대상", BTN_RULES = "규칙",
+        BTN_OPEN_LOBBY = "로비 열기 (30초)", BTN_LOCK_START = "테이블 시작",
+        BTN_CANCEL_MATCH = "취소", BTN_OPEN_TRADE = "거래 열기",
+        BTN_MARK_PAID = "지급 완료", BTN_REMATCH = "재대결", BTN_CLEAR_LEDGER = "기록 삭제",
+    },
+    zhCN = {
+        TAB_GROUP = "团队", TAB_LEDGER = "账本", TAB_SETTINGS = "设置",
+        STATUS_SYNCED = "已同步", STATUS_HOST = "房主", STATUS_READY = "就绪",
+        MODE_LOS = "最后幸存者", MODE_LPA = "输家通赔",
+        BTN_TARGET = "目标", BTN_ANY = "任意", BTN_ADD_TARGET = "+ 目标", BTN_RULES = "规则",
+        BTN_OPEN_LOBBY = "开启大厅 (30秒)", BTN_LOCK_START = "锁定并开始",
+        BTN_CANCEL_MATCH = "取消对局", BTN_OPEN_TRADE = "打开交易",
+        BTN_MARK_PAID = "已支付", BTN_REMATCH = "再来一局", BTN_CLEAR_LEDGER = "清空记录",
+    },
+    zhTW = {
+        TAB_GROUP = "團隊", TAB_LEDGER = "帳本", TAB_SETTINGS = "設定",
+        STATUS_SYNCED = "已同步", STATUS_HOST = "房主", STATUS_READY = "就緒",
+        MODE_LOS = "最後倖存者", MODE_LPA = "輸家通賠",
+        BTN_TARGET = "目標", BTN_ANY = "任意", BTN_ADD_TARGET = "+ 目標", BTN_RULES = "規則",
+        BTN_OPEN_LOBBY = "開啟大廳 (30秒)", BTN_LOCK_START = "鎖定並開始",
+        BTN_CANCEL_MATCH = "取消對局", BTN_OPEN_TRADE = "開啟交易",
+        BTN_MARK_PAID = "已支付", BTN_REMATCH = "再來一局", BTN_CLEAR_LEDGER = "清空紀錄",
+    },
+}
+
+local loc = (type(GetLocale) == "function" and GetLocale()) or "enUS"
+local active = LOCALES[loc] or {}
+
+NS.L = setmetatable({}, {
+    __index = function(_, key)
+        return active[key] or L_EN[key] or key
+    end,
+})
