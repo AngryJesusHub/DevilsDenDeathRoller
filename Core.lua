@@ -1,7 +1,7 @@
 local ADDON_NAME, NS = ...
 
 NS.ADDON_NAME = ADDON_NAME
-NS.VERSION = "1.0.1"
+NS.VERSION = "1.0.2"
 NS.MAX_WAGER = 25
 NS.PREFIX = "DDDR"
 
@@ -15,7 +15,7 @@ NS.DB_DEFAULTS = {
     defaultWager = 10,
     defaultCap = 1000,
     groupMode = "LAST_STANDING", -- "LAST_STANDING", "LOSER_PAYS_ALL", or "ELIMINATION"
-    groupChannel = "PARTY",      -- "PARTY", "RAID", or "GUILD"
+    groupChannel = "PARTY",      -- "PARTY" or "RAID" (auto-detected live)
     -- Opt-in features (all OFF by default)
     announceChat = false,
     autoDetectChat = false,
@@ -93,6 +93,17 @@ function NS.SafeUnitClass(unit)
     local ok, _, cls = pcall(UnitClass, unit)
     if ok then return NS.SafeString(cls) end
     return nil
+end
+
+function NS.SafeCheckInteractDistance(unit, distIndex)
+    if not unit or not UnitExists(unit) or type(CheckInteractDistance) ~= "function" then
+        return false
+    end
+    local ok, res = pcall(CheckInteractDistance, unit, distIndex or 2)
+    if ok and not NS.IsSecret(res) and res then
+        return true
+    end
+    return false
 end
 
 function NS.IsInInstanceGroup()
@@ -240,8 +251,8 @@ function NS.GetUnitFullNames(unit)
     if num > 0 and bestDisplay then
         local norm = bestDisplay:lower()
         for i = 1, num do
-            local rName = GetRaidRosterInfo(i)
-            local sr = NS.SafeString(rName)
+            local okR, rName = pcall(GetRaidRosterInfo, i)
+            local sr = okR and NS.SafeString(rName) or nil
             if sr and sr ~= "" then
                 local rDisp = NS.StripRealm(sr)
                 if rDisp and (rDisp:lower() == norm or rDisp:lower():sub(1, #norm + 1) == (norm .. " ")) then
@@ -274,8 +285,8 @@ function NS.ResolvePlayerName(input)
     local num = GetNumGroupMembers() or 0
     if num > 0 then
         for i = 1, num do
-            local rName = GetRaidRosterInfo(i)
-            local sr = NS.SafeString(rName)
+            local okR, rName = pcall(GetRaidRosterInfo, i)
+            local sr = okR and NS.SafeString(rName) or nil
             if sr and sr ~= "" then
                 local rDisp = NS.StripRealm(sr)
                 if rDisp then
@@ -305,7 +316,9 @@ end
 
 function NS.GetPlayerName()
     local disp = NS.GetUnitFullNames("player")
-    return disp or NS.StripRealm(UnitName("player")) or "Player"
+    if disp then return disp end
+    local ok, rawName = pcall(UnitName, "player")
+    return (ok and NS.StripRealm(rawName)) or "Player"
 end
 
 function NS.GetPlayerClass()
@@ -409,6 +422,23 @@ function NS.InitDB()
     if type(DevilsDenDeathRollerCharDB) ~= "table" then DevilsDenDeathRollerCharDB = {} end
     CopyDefaults(DevilsDenDeathRollerDB, NS.DB_DEFAULTS)
     CopyDefaults(DevilsDenDeathRollerCharDB, NS.CHAR_DEFAULTS)
+    -- Clamp legacy/out-of-range SavedVariables on load
+    local maxW = NS.MAX_WAGER or 25
+    if type(DevilsDenDeathRollerDB.defaultWager) ~= "number" or DevilsDenDeathRollerDB.defaultWager < 1 then
+        DevilsDenDeathRollerDB.defaultWager = 10
+    elseif DevilsDenDeathRollerDB.defaultWager > maxW then
+        DevilsDenDeathRollerDB.defaultWager = maxW
+    end
+    if type(DevilsDenDeathRollerCharDB.lastWager) == "number" then
+        if DevilsDenDeathRollerCharDB.lastWager < 1 then
+            DevilsDenDeathRollerCharDB.lastWager = 1
+        elseif DevilsDenDeathRollerCharDB.lastWager > maxW then
+            DevilsDenDeathRollerCharDB.lastWager = maxW
+        end
+    end
+    if DevilsDenDeathRollerDB.groupChannel == "GUILD" then
+        DevilsDenDeathRollerDB.groupChannel = "PARTY"
+    end
     NS.db = DevilsDenDeathRollerDB
     NS.charDb = DevilsDenDeathRollerCharDB
 end
@@ -644,6 +674,10 @@ boot:SetScript("OnEvent", function(_, event, arg1)
         SlashCmdList["DDDEATHROLLER"] = function(msg)
             local cmd = (msg or ""):lower():match("^%s*(.-)%s*$")
             if cmd == "reset" then
+                if InCombatLockdown and InCombatLockdown() then
+                    NS.Print("Cannot reset window position while in combat.")
+                    return
+                end
                 if NS.db then NS.db.point = nil end
                 if NS.UI and NS.UI.ResetPosition then NS.UI:ResetPosition() end
                 NS.Print("Window position reset.")

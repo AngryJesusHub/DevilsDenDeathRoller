@@ -41,8 +41,10 @@ function Trade:OpenTradeWith(playerName)
     end
     local unit = FindUnitTokenForPlayer(playerName)
     if unit then
-        if CheckInteractDistance(unit, 2) then
-            InitiateTrade(unit)
+        if NS.SafeCheckInteractDistance(unit, 2) then
+            if type(InitiateTrade) == "function" then
+                pcall(InitiateTrade, unit)
+            end
             return
         else
             NS.Print("Move closer to " .. playerName .. " to open trade.")
@@ -92,6 +94,7 @@ function Trade:CreateHUD()
     fillBtn.text = fillBtn:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
     fillBtn.text:SetPoint("CENTER")
     fillBtn:SetScript("OnClick", function()
+        if InCombatLockdown and InCombatLockdown() then return end
         if Trade.activeDebt and Trade.activeDebt.netGold < 0 then
             local copper = math.floor(math.abs(Trade.activeDebt.netGold) * 10000)
             if copper > 0 and type(SetTradeMoney) == "function" then

@@ -40,6 +40,9 @@ function Comm:Send(channel, target, msgType, ...)
     if channel == "GUILD" and not IsInGuild() then return false end
     if channel == "WHISPER" and (not target or target == "") then return false end
 
+    if not (C_ChatInfo and type(C_ChatInfo.SendAddonMessage) == "function") then
+        return false
+    end
     local payload = Serialize(msgType, ...)
     local ok = pcall(C_ChatInfo.SendAddonMessage, NS.PREFIX, payload, channel, target)
     return ok
@@ -76,7 +79,7 @@ end
 -- Auto-detecting 1v1 handshake:
 -- Sends INVITE via group+whisper; if ACK arrives within timeout, switches to Synced Mode.
 -- Otherwise falls back seamlessly to Solo Host Mode.
-function Comm:ChallengePlayer(target, wager, cap, firstPlayer, bestOf3, onFallback)
+function Comm:ChallengePlayer(target, wager, cap, firstPlayer, bestOf3, wagerItem, onFallback)
     self:CancelPendingChallenge()
     self.pendingTarget = target
     self.pendingWager = wager
@@ -85,7 +88,7 @@ function Comm:ChallengePlayer(target, wager, cap, firstPlayer, bestOf3, onFallba
     self.pendingAcked = false
 
     local bo3Flag = self.pendingBo3 and "1" or "0"
-    self:SendDirect(target, "INVITE", tostring(wager), tostring(cap), tostring(firstPlayer or ""), NS.VERSION, bo3Flag)
+    self:SendDirect(target, "INVITE", tostring(wager), tostring(cap), tostring(firstPlayer or ""), NS.VERSION, bo3Flag, tostring(wagerItem or ""))
 
     self.pendingTimer = C_Timer.NewTimer(1.8, function()
         if not self.pendingAcked and self.pendingTarget and NS.SamePlayer(self.pendingTarget, target) then
@@ -115,10 +118,12 @@ function Comm:DispatchMessage(msgType, fields, offset, channel, safeSender, repl
     end
 
     if msgType == "INVITE" then
-        local wager = tonumber(f(2)) or 100
+        local wager = math.min(NS.MAX_WAGER or 25, math.max(0, tonumber(f(2)) or 10))
         local cap = tonumber(f(3)) or 1000
         local first = f(4) or ""
         local bo3 = (f(6) == "1")
+        local wagerItem = f(7)
+        if wagerItem == "" then wagerItem = nil end
         -- Deduplicate if both DIRECT(group) and WHISPER arrive back-to-back
         local now = GetTime()
         if self.lastInviteSender and NS.SamePlayer(self.lastInviteSender, safeSender) and (now - (self.lastInviteTime or 0)) < 2.0 then
@@ -128,7 +133,7 @@ function Comm:DispatchMessage(msgType, fields, offset, channel, safeSender, repl
         self.lastInviteTime = now
         -- Immediately ACK so challenger knows we have the addon!
         self:SendDirect(replyTarget, "ACK", NS.VERSION)
-        Engine:OnIncomingInvite(safeSender, wager, cap, first, bo3, replyTarget)
+        Engine:OnIncomingInvite(safeSender, wager, cap, first, bo3, replyTarget, wagerItem)
 
     elseif msgType == "ACK" then
         if self.pendingTarget and NS.SamePlayer(self.pendingTarget, safeSender) then
@@ -142,7 +147,9 @@ function Comm:DispatchMessage(msgType, fields, offset, channel, safeSender, repl
         local wager = tonumber(f(2))
         local cap = tonumber(f(3))
         local bo3 = (f(4) ~= nil) and (f(4) == "1") or nil
-        Engine:OnChallengeAccepted(safeSender, wager, cap, bo3, replyTarget)
+        local wagerItem = f(5)
+        if wagerItem == "" then wagerItem = nil end
+        Engine:OnChallengeAccepted(safeSender, wager, cap, bo3, replyTarget, wagerItem)
 
     elseif msgType == "DECLINE" then
         Engine:OnChallengeDeclined(safeSender)
@@ -151,14 +158,16 @@ function Comm:DispatchMessage(msgType, fields, offset, channel, safeSender, repl
         Engine:OnRemoteCancel(safeSender)
 
     elseif msgType == "SYNC_START" then
-        local wager = tonumber(f(2)) or 100
+        local wager = math.min(NS.MAX_WAGER or 25, math.max(0, tonumber(f(2)) or 10))
         local cap = tonumber(f(3)) or 1000
         local first = f(4) or safeSender
         local bo3 = (f(5) == "1")
-        Engine:OnRemoteMatchStart(safeSender, wager, cap, first, bo3, replyTarget)
+        local wagerItem = f(6)
+        if wagerItem == "" then wagerItem = nil end
+        Engine:OnRemoteMatchStart(safeSender, wager, cap, first, bo3, replyTarget, wagerItem)
 
     elseif msgType == "GRP_OPEN" then
-        local wager = tonumber(f(2)) or 100
+        local wager = math.min(NS.MAX_WAGER or 25, math.max(1, tonumber(f(2)) or 1))
         local cap = tonumber(f(3)) or 1000
         local mode = f(4) or "LAST_STANDING"
         Engine:OnRemoteGroupOpen(safeSender, wager, cap, mode, channel)
