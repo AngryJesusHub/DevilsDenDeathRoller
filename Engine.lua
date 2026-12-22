@@ -141,7 +141,6 @@ end
 
 function Engine:DoubleOrNothing()
     local s = self.state
-    local maxW = NS.MAX_WAGER or 25
     local isGroup = ((s.activeMode or s.tab) == "GROUP")
     if not isGroup and s.wagerItem and s.wagerItem ~= "" then
         local itemName = s.wagerItem
@@ -150,14 +149,14 @@ function Engine:DoubleOrNothing()
         return
     end
     local cur = isGroup and (tonumber(s.groupWager) or 1) or (tonumber(s.wager) or 5)
-    local nextWager = math.min(maxW, math.max(1, cur * 2))
+    local nextWager = math.max(1, cur * 2)
     if isGroup then
         self:SetGroupWager(nextWager)
     else
         self:SetWager(nextWager)
     end
     self:ResetToSetup(true)
-    self:SetNotice("Double or Nothing! Wager set to " .. NS.FormatGold(nextWager) .. " (Max " .. NS.FormatGold(maxW) .. ").", "OK")
+    self:SetNotice("Double or Nothing! Wager set to " .. NS.FormatGold(nextWager) .. ".", "OK")
 end
 
 function Engine:GetWagerLabel(isGroup)
@@ -187,13 +186,8 @@ function Engine:SetWager(amount)
         self:SetItemWager(raw)
         return
     end
-    local maxW = NS.MAX_WAGER or 25
     local n = math.floor(tonumber(numStr) or 0)
     if n < 0 then n = 0 end
-    if n > maxW then
-        n = maxW
-        self:SetNotice("Max wager is " .. NS.FormatGold(maxW) .. ".", "WARN")
-    end
     self.state.wagerItem = nil
     self.state.wager = n
     if NS.db then NS.db.defaultWager = n end
@@ -201,13 +195,8 @@ function Engine:SetWager(amount)
 end
 
 function Engine:SetGroupWager(amount)
-    local maxW = NS.MAX_WAGER or 25
     local n = math.floor(tonumber(amount) or 1)
     if n < 0 then n = 0 end
-    if n > maxW then
-        n = maxW
-        self:SetNotice("Max wager is " .. NS.FormatGold(maxW) .. ".", "WARN")
-    end
     self.state.groupWager = n
     if NS.UI and NS.UI.RefreshAll then NS.UI:RefreshAll() end
 end
@@ -659,6 +648,7 @@ function Engine:StartGroupMatch()
         p.roundRoll = nil
     end
 
+    if NS.LogDebug then NS.LogDebug("GROUP", string.format("StartGroupMatch mode=%s players=%d wager=%sg cap=%d", tostring(s.groupMode), #s.roster, tostring(s.groupWager), tonumber(s.startCap) or 1000)) end
     s.groupOpen = false
     s.lobbyRemaining = 0
     s.activeMode = "GROUP"
@@ -879,6 +869,7 @@ function Engine:DoMyRoll()
     end
     -- Lock immediately to prevent double-clicks / latency double-rolls before CHAT_MSG_SYSTEM returns
     s.rollPendingUntil = GetTime() + 2.5
+    if NS.LogDebug then NS.LogDebug("ROLL", "DoMyRoll 1-" .. tostring(s.currentCap) .. " (turn=" .. tostring(s.currentTurn) .. ")") end
     if NS.UI and NS.UI.livePanel and NS.UI.livePanel.rollBtn then
         local rb = NS.UI.livePanel.rollBtn
         rb:Disable()
@@ -912,6 +903,7 @@ function Engine:HandleSystemRoll(roller, roll, minR, maxR)
     if NS.SamePlayer(roller, NS.GetPlayerName()) then
         s.rollPendingUntil = nil
     end
+    if NS.LogDebug then NS.LogDebug("SYSROLL", string.format("%s rolled %d (1-%d) | expected 1-%s turn=%s", tostring(roller), roll, maxR, tostring(s.currentCap), tostring(s.currentTurn))) end
 
     local activeMode = s.activeMode or s.tab
     if activeMode == "DUEL" and s.dropInListening then
@@ -1326,7 +1318,7 @@ end
 --------------------------------------------------------------------------------
 function Engine:Init()
     if NS.db then
-        self.state.wager = math.min(NS.MAX_WAGER or 25, NS.db.defaultWager or 10)
+        self.state.wager = NS.db.defaultWager or 10
         self.state.startCap = NS.db.defaultCap or 1000
         self.state.currentCap = self.state.startCap
         self.state.groupMode = NS.db.groupMode or "LAST_STANDING"

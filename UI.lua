@@ -101,14 +101,16 @@ function UI:CreateMainWindow()
     f:SetToplevel(true)
     ApplyGlass(f, C.bg, C.border)
 
-    f:SetScript("OnDragStart", function(self) self:StartMoving() end)
+    f:SetScript("OnDragStart", function(self)
+        if InCombatLockdown and InCombatLockdown() then return end
+        self:StartMoving()
+    end)
     f:SetScript("OnDragStop", function(self)
+        if InCombatLockdown and InCombatLockdown() then return end
         self:StopMovingOrSizing()
         local p, _, rp, x, y = self:GetPoint()
         if NS.db then NS.db.point = { p, rp, x, y } end
     end)
-
-    tinsert(UISpecialFrames, "DevilsDenDeathRollerMainFrame")
 
     if NS.db and NS.db.point then
         f:ClearAllPoints()
@@ -140,7 +142,14 @@ function UI:CreateMainWindow()
 
     local closeBtn = CreateButton(f, 20, 20, "×", { 0.15, 0.10, 0.12, 0.9 }, C.border)
     closeBtn:SetPoint("TOPRIGHT", -10, -8)
-    closeBtn:SetScript("OnClick", function() f:Hide() end)
+    closeBtn:SetScript("OnClick", function()
+        if InCombatLockdown and InCombatLockdown() then
+            NS.Print("Cannot close Devils Den Death Roller while in combat.")
+            return
+        end
+        UI.hiddenForCombat = false
+        f:Hide()
+    end)
 
     -- Navigation Tabs
     local tabBar = CreateFrame("Frame", nil, f)
@@ -259,10 +268,10 @@ function UI:BuildDuelSetupPanel(parent)
 
     local betLbl = betCard:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
     betLbl:SetPoint("TOPLEFT", 10, -8)
-    betLbl:SetText("WAGER (GOLD)")
+    betLbl:SetText("WAGER (GOLD / ITEM)")
     betLbl:SetTextColor(C.gold[1], C.gold[2], C.gold[3])
 
-    local wagerInput = CreateInput(betCard, 145, 26, true)
+    local wagerInput = CreateInput(betCard, 145, 26, false)
     wagerInput:SetPoint("TOPLEFT", 10, -26)
     wagerInput:SetScript("OnEditFocusLost", function(self) NS.Engine:SetWager(self:GetText()) end)
     p.wagerInput = wagerInput
@@ -277,11 +286,28 @@ function UI:BuildDuelSetupPanel(parent)
     capInput:SetScript("OnEditFocusLost", function(self) NS.Engine:SetStartCap(self:GetText()) end)
     p.capInput = capInput
 
-    local presets = { 1, 2, 5, 10, 15, 25 }
-    for i, val in ipairs(presets) do
-        local chip = CreateButton(betCard, 49, 22, val .. "g")
-        chip:SetPoint("TOPLEFT", 10 + (i - 1) * 53, -60)
-        chip:SetScript("OnClick", function() NS.Engine:SetWager(val) end)
+    -- 5 evenly spaced wager buttons: 1g, 5g, 10g, 25g, Item (5*60 + 4*4 = 316px inside 336px card)
+    p.wagerChips = {}
+    local presets = {
+        { val = 1,      label = "1g" },
+        { val = 5,      label = "5g" },
+        { val = 10,     label = "10g" },
+        { val = 25,     label = "25g" },
+        { val = "ITEM", label = "Item" },
+    }
+    for i, def in ipairs(presets) do
+        local chip = CreateButton(betCard, 60, 22, def.label)
+        chip:SetPoint("TOPLEFT", 10 + (i - 1) * 64, -60)
+        chip.presetDef = def
+        chip:SetScript("OnClick", function()
+            wagerInput:ClearFocus()
+            if def.val == "ITEM" then
+                NS.Engine:SetItemWager("Item")
+            else
+                NS.Engine:SetWager(def.val)
+            end
+        end)
+        p.wagerChips[i] = chip
     end
 
     local capPresets = { 100, 500, 1000, 10000 }
@@ -613,7 +639,7 @@ function UI:BuildPayoutPanel(parent)
         if NS.SafeUnitIsPlayer("target") then
             local tDisp = NS.GetUnitFullNames("target")
             if NS.SamePlayer(tDisp, target) then
-                if not CheckInteractDistance("target", 2) then
+                if not NS.SafeCheckInteractDistance("target", 2) then
                     NS.Print("Move closer to " .. target .. " to open trade.")
                 end
                 return
@@ -771,6 +797,9 @@ function UI:RefreshLedger()
         p.postBtn.text:SetText("Post Session Board")
     end
 
+    local debts = (sub == "DEBTS") and NS.GetNetDebts() or nil
+    local slist = (sub == "SESSION") and NS.GetSessionList() or nil
+
     for i = 1, 8 do
         local row = p.rows[i]
         row.tradeBtn:Hide()
@@ -782,15 +811,15 @@ function UI:RefreshLedger()
             if item then
                 local badge = item.won and "|cFF34D399WIN|r" or "|cFFF87171LOSS|r"
                 local paidTag = item.paid and "|cFF34D399[Paid]|r" or "|cFFF5C451[Open]|r"
+                local wagerDisp = (item.wagerItem and item.wagerItem ~= "") and item.wagerItem or NS.FormatGold(item.wager)
                 row.left:SetText(string.format("%s  %s |cFF94A3B8(%s)|r", badge, tostring(item.opponent or "?"), tostring(item.mode or "1v1")))
-                row.right:SetText(string.format("%s %s", NS.FormatGold(item.wager), paidTag))
+                row.right:SetText(string.format("%s %s", wagerDisp, paidTag))
                 row:Show()
             else
                 row:Hide()
             end
 
         elseif sub == "DEBTS" then
-            local debts = NS.GetNetDebts()
             local d = debts[i]
             if d then
                 row.right:Hide()
@@ -813,7 +842,6 @@ function UI:RefreshLedger()
             end
 
         elseif sub == "SESSION" then
-            local slist = NS.GetSessionList()
             local sp = slist[i]
             if sp then
                 local nc = sp.netGold >= 0 and "|cFF34D399+" or "|cFFF87171"
@@ -832,16 +860,83 @@ function UI:RefreshLedger()
 end
 
 --------------------------------------------------------------------------------
--- SETTINGS TAB (All Optional Features Opt-In / Default OFF)
+-- SETTINGS TAB (Options | About — BiSBuffs-Style Cards + Copyable Links)
 --------------------------------------------------------------------------------
+local function CreateCopyBox(parent, urlText)
+    local eb = CreateFrame("EditBox", nil, parent, BackdropTemplateMixin and "BackdropTemplate")
+    eb:SetHeight(24)
+    eb:SetAutoFocus(false)
+    eb:SetFontObject("GameFontHighlightSmall")
+    eb:SetTextInsets(8, 8, 0, 0)
+    ApplyGlass(eb, { 0.04, 0.05, 0.08, 0.98 }, { 0.45, 0.38, 0.25, 0.9 })
+    eb:SetText(urlText)
+    eb:SetCursorPosition(0)
+    eb:SetScript("OnEditFocusGained", function(self)
+        self:SetText(urlText)
+        self:HighlightText()
+    end)
+    eb:SetScript("OnMouseUp", function(self)
+        self:SetFocus()
+        self:HighlightText()
+    end)
+    eb:SetScript("OnTextChanged", function(self, userInput)
+        if userInput then
+            self:SetText(urlText)
+            self:HighlightText()
+        end
+    end)
+    eb:SetScript("OnEscapePressed", function(self)
+        self:ClearFocus()
+    end)
+    eb:SetScript("OnEnterPressed", function(self)
+        self:ClearFocus()
+    end)
+    return eb
+end
+
+local function CreateAboutCard(parent, titleText, height)
+    local c = CreateFrame("Frame", nil, parent, BackdropTemplateMixin and "BackdropTemplate")
+    c:SetHeight(height)
+    ApplyGlass(c, C.card, C.border)
+
+    local hdr = c:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    hdr:SetPoint("TOPLEFT", 10, -8)
+    hdr:SetText("|cFF22D3EE" .. titleText .. "|r")
+
+    local div = c:CreateTexture(nil, "OVERLAY")
+    div:SetPoint("TOPLEFT", 8, -24)
+    div:SetPoint("TOPRIGHT", -8, -24)
+    div:SetHeight(1)
+    div:SetColorTexture(0.14, 0.45, 0.55, 0.55)
+
+    return c
+end
+
 function UI:BuildSettingsPanel(parent)
     local p = CreateFrame("Frame", nil, parent)
     p:SetAllPoints()
 
-    local card = CreateFrame("Frame", nil, p, BackdropTemplateMixin and "BackdropTemplate")
-    card:SetPoint("TOPLEFT", 0, -4)
-    card:SetPoint("BOTTOMRIGHT", 0, 4)
-    ApplyGlass(card, C.card, C.border)
+    -- Sub-tabs: Options | About
+    p.subTabs = {}
+    local subs = {
+        { id = "OPTIONS", label = "Options" },
+        { id = "ABOUT",   label = "About" },
+    }
+    for i, def in ipairs(subs) do
+        local b = CreateButton(p, 164, 22, def.label)
+        b:SetPoint("TOPLEFT", (i - 1) * 172, -4)
+        b:SetScript("OnClick", function()
+            NS.Engine.state.settingsSubTab = def.id
+            UI:RefreshSettings()
+        end)
+        p.subTabs[def.id] = b
+    end
+
+    -- Sub-panel 1: Options
+    local optCard = CreateFrame("Frame", nil, p, BackdropTemplateMixin and "BackdropTemplate")
+    optCard:SetPoint("TOPLEFT", 0, -32)
+    optCard:SetPoint("BOTTOMRIGHT", 0, 4)
+    ApplyGlass(optCard, C.card, C.border)
 
     local opts = {
         { key = "announceChat",      label = NS.L.OPT_ANNOUNCE },
@@ -854,10 +949,10 @@ function UI:BuildSettingsPanel(parent)
 
     p.checks = {}
     for i, opt in ipairs(opts) do
-        local cb = CreateFrame("CheckButton", nil, card, "UICheckButtonTemplate")
+        local cb = CreateFrame("CheckButton", nil, optCard, "UICheckButtonTemplate")
         cb:SetPoint("TOPLEFT", 12, -14 - (i - 1) * 32)
         cb:SetSize(24, 24)
-        local lbl = card:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        local lbl = optCard:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
         lbl:SetPoint("LEFT", cb, "RIGHT", 6, 0)
         lbl:SetText(opt.label)
         cb:SetScript("OnClick", function(self)
@@ -870,18 +965,205 @@ function UI:BuildSettingsPanel(parent)
         p.checks[opt.key] = cb
     end
 
-    local ver = card:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    local ver = optCard:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
     ver:SetPoint("BOTTOMLEFT", 14, 14)
     ver:SetTextColor(C.muted[1], C.muted[2], C.muted[3])
     ver:SetText("Devils Den Death Roller v" .. NS.VERSION .. " by Angry Jesus  |  /dr")
+    p.optCard = optCard
+
+    -- Sub-panel 2: About (BiSBuffs-style 3-card layout)
+    local aboutWrap = CreateFrame("Frame", nil, p)
+    aboutWrap:SetPoint("TOPLEFT", 0, -32)
+    aboutWrap:SetPoint("BOTTOMRIGHT", 0, 4)
+    aboutWrap:Hide()
+    p.aboutWrap = aboutWrap
+
+    -- Card 1: About Devils Den Death Roller
+    local c1 = CreateAboutCard(aboutWrap, "About Devils Den Death Roller", 90)
+    c1:SetPoint("TOPLEFT", 0, 0)
+    c1:SetPoint("TOPRIGHT", 0, 0)
+
+    local aLine1 = c1:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    aLine1:SetPoint("TOPLEFT", 10, -31)
+    aLine1:SetPoint("TOPRIGHT", -10, -31)
+    aLine1:SetJustifyH("LEFT")
+    aLine1:SetText("|cFF22D3EEDevils Den Death Roller|r (v" .. NS.VERSION .. " — WoW: Forever, 16001)")
+
+    local aLine2 = c1:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    aLine2:SetPoint("TOPLEFT", 10, -49)
+    aLine2:SetPoint("TOPRIGHT", -10, -49)
+    aLine2:SetJustifyH("LEFT")
+    aLine2:SetText("This addon was made with AI under the direction of |cFFFFD100Angry Jesus|r.")
+
+    local aLine3 = c1:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    aLine3:SetPoint("TOPLEFT", 10, -68)
+    aLine3:SetPoint("TOPRIGHT", -10, -68)
+    aLine3:SetJustifyH("LEFT")
+    aLine3:SetTextColor(C.muted[1], C.muted[2], C.muted[3])
+    aLine3:SetText("Part of the Angry Jesus Addons collection.")
+
+    -- Card 2: Report Bugs & Community (Discord)
+    local c2 = CreateAboutCard(aboutWrap, "Report Bugs & Community (Discord)", 128)
+    c2:SetPoint("TOPLEFT", c1, "BOTTOMLEFT", 0, -8)
+    c2:SetPoint("TOPRIGHT", c1, "BOTTOMRIGHT", 0, -8)
+
+    local dLbl = c2:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    dLbl:SetPoint("TOPLEFT", 10, -31)
+    dLbl:SetPoint("TOPRIGHT", -10, -31)
+    dLbl:SetJustifyH("LEFT")
+    dLbl:SetText("Join Discord to report bugs or share feedback (click & Ctrl+C):")
+
+    local discordBox = CreateCopyBox(c2, NS.DISCORD_URL)
+    discordBox:SetPoint("TOPLEFT", 10, -50)
+    discordBox:SetPoint("TOPRIGHT", -10, -50)
+
+    local reportBtn = CreateButton(c2, 154, 28, "Copy Bug Report (/dr report)", { 0.11, 0.14, 0.22, 0.96 }, C.border)
+    reportBtn:SetPoint("BOTTOMLEFT", 10, 12)
+    reportBtn.text:SetFontObject("GameFontHighlightSmall")
+    reportBtn:SetScript("OnClick", function() UI:ShowBugReportPopup() end)
+
+    local debugBtn = CreateButton(c2, 154, 28, "Live Debug Log (/dr debug)", { 0.11, 0.14, 0.22, 0.96 }, C.border)
+    debugBtn:SetPoint("BOTTOMRIGHT", -10, 12)
+    debugBtn.text:SetFontObject("GameFontHighlightSmall")
+    debugBtn:SetScript("OnClick", function() UI:ShowDebugLogPopup() end)
+
+    -- Card 3: Official CurseForge Page
+    local c3 = CreateAboutCard(aboutWrap, "Official CurseForge Page", 92)
+    c3:SetPoint("TOPLEFT", c2, "BOTTOMLEFT", 0, -8)
+    c3:SetPoint("TOPRIGHT", c2, "BOTTOMRIGHT", 0, -8)
+
+    local cfLbl = c3:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    cfLbl:SetPoint("TOPLEFT", 10, -31)
+    cfLbl:SetPoint("TOPRIGHT", -10, -31)
+    cfLbl:SetJustifyH("LEFT")
+    cfLbl:SetText("Download updates & changelogs on CurseForge (click & Ctrl+C):")
+
+    local cfBox = CreateCopyBox(c3, NS.CURSEFORGE_URL)
+    cfBox:SetPoint("TOPLEFT", 10, -52)
+    cfBox:SetPoint("TOPRIGHT", -10, -52)
 
     self.settingsPanel = p
+end
+
+function UI:RefreshSettings()
+    if not self.settingsPanel then return end
+    local p = self.settingsPanel
+    local sub = (NS.Engine and NS.Engine.state and NS.Engine.state.settingsSubTab) or "OPTIONS"
+
+    SetToggleStyle(p.subTabs.OPTIONS, sub == "OPTIONS", "Options")
+    SetToggleStyle(p.subTabs.ABOUT, sub == "ABOUT", "About")
+
+    if sub == "ABOUT" then
+        p.optCard:Hide()
+        p.aboutWrap:Show()
+    else
+        for k, cb in pairs(p.checks) do
+            cb:SetChecked(NS.db and NS.db[k] and true or false)
+        end
+        p.aboutWrap:Hide()
+        p.optCard:Show()
+    end
+end
+
+--------------------------------------------------------------------------------
+-- Combat-Safe Standalone Diagnostic Popups (/dr report & /dr debug)
+--------------------------------------------------------------------------------
+local function CreateDiagnosticPopup(frameName, titleText)
+    local f = CreateFrame("Frame", frameName, UIParent, BackdropTemplateMixin and "BackdropTemplate")
+    f:SetSize(460, 320)
+    f:SetPoint("CENTER")
+    f:SetFrameStrata("FULLSCREEN_DIALOG")
+    f:SetToplevel(true)
+    f:SetMovable(true)
+    f:EnableMouse(true)
+    f:SetClampedToScreen(true)
+    f:RegisterForDrag("LeftButton")
+    f:SetScript("OnDragStart", function(self) self:StartMoving() end)
+    f:SetScript("OnDragStop", function(self) self:StopMovingOrSizing() end)
+    ApplyGlass(f, C.bg, C.gold)
+
+    local title = f:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    title:SetPoint("TOPLEFT", 14, -12)
+    title:SetText("|cFFFFD100" .. titleText .. "|r")
+
+    local closeBtn = CreateButton(f, 20, 20, "×", { 0.15, 0.10, 0.12, 0.9 }, C.border)
+    closeBtn:SetPoint("TOPRIGHT", -10, -8)
+    closeBtn:SetScript("OnClick", function() f:Hide() end)
+
+    local boxBg = CreateFrame("Frame", nil, f, BackdropTemplateMixin and "BackdropTemplate")
+    boxBg:SetPoint("TOPLEFT", 12, -36)
+    boxBg:SetPoint("BOTTOMRIGHT", -12, 42)
+    ApplyGlass(boxBg, { 0.04, 0.05, 0.08, 0.98 }, C.border)
+
+    local sf = CreateFrame("ScrollFrame", nil, boxBg, "UIPanelScrollFrameTemplate")
+    sf:SetPoint("TOPLEFT", 6, -6)
+    sf:SetPoint("BOTTOMRIGHT", -26, 6)
+
+    local eb = CreateFrame("EditBox", nil, sf)
+    eb:SetMultiLine(true)
+    eb:SetAutoFocus(false)
+    eb:SetFontObject("GameFontHighlightSmall")
+    eb:SetWidth(404)
+    eb:SetScript("OnEscapePressed", function(self) self:ClearFocus() end)
+    sf:SetScrollChild(eb)
+    f.editBox = eb
+
+    local hint = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    hint:SetPoint("BOTTOMLEFT", 14, 14)
+    hint:SetTextColor(C.muted[1], C.muted[2], C.muted[3])
+    hint:SetText("Press Ctrl+C to copy and paste in Discord.")
+    f.hint = hint
+
+    f:Hide()
+    return f
+end
+
+function UI:ShowBugReportPopup()
+    if not self.reportPopup then
+        local f = CreateDiagnosticPopup("DevilsDenDeathRollerReportPopup", "Devils Den Death Roller — Copy Bug Report")
+        local selBtn = CreateButton(f, 110, 24, "Select All", { 0.14, 0.45, 0.72, 0.95 }, C.cyan)
+        selBtn:SetPoint("BOTTOMRIGHT", -12, 10)
+        selBtn:SetScript("OnClick", function()
+            f.editBox:SetFocus()
+            f.editBox:HighlightText()
+        end)
+        self.reportPopup = f
+    end
+    local text = NS.BuildBugReportText()
+    self.reportPopup.editBox:SetText(text)
+    self.reportPopup:Show()
+    self.reportPopup.editBox:SetFocus()
+    self.reportPopup.editBox:HighlightText()
+end
+
+function UI:RefreshDebugLogPopup()
+    if not self.debugPopup then return end
+    local text = (#NS.debugLog > 0) and table.concat(NS.debugLog, "\n") or "(No debug events logged yet. Roll, invite, or open trade to record live events.)"
+    self.debugPopup.editBox:SetText(text)
+end
+
+function UI:ShowDebugLogPopup()
+    if not self.debugPopup then
+        local f = CreateDiagnosticPopup("DevilsDenDeathRollerDebugPopup", "Devils Den Death Roller — Live Debug Log")
+        local copyBtn = CreateButton(f, 92, 24, "Select All", { 0.14, 0.45, 0.72, 0.95 }, C.cyan)
+        copyBtn:SetPoint("BOTTOMRIGHT", -12, 10)
+        copyBtn:SetScript("OnClick", function()
+            f.editBox:SetFocus()
+            f.editBox:HighlightText()
+        end)
+        local clearBtn = CreateButton(f, 76, 24, "Clear", { 0.28, 0.10, 0.12, 0.9 }, C.crimson)
+        clearBtn:SetPoint("RIGHT", copyBtn, "LEFT", -6, 0)
+        clearBtn:SetScript("OnClick", function() NS.ClearDebugLog() end)
+        self.debugPopup = f
+    end
+    self:RefreshDebugLogPopup()
+    self.debugPopup:Show()
 end
 
 --------------------------------------------------------------------------------
 -- Floating Invite & Group Join Toasts
 --------------------------------------------------------------------------------
-function UI:ShowInviteToast(challenger, wager, cap, isChatInvite, bestOf3, replyTarget)
+function UI:ShowInviteToast(challenger, wager, cap, isChatInvite, bestOf3, replyTarget, wagerItem)
     if not self.inviteToast then
         local t = CreateFrame("Frame", "DevilsDenDeathRollerInviteToast", UIParent, BackdropTemplateMixin and "BackdropTemplate")
         t:SetSize(316, 98)
@@ -908,12 +1190,13 @@ function UI:ShowInviteToast(challenger, wager, cap, isChatInvite, bestOf3, reply
     local t = self.inviteToast
     local bo3Tag = bestOf3 and " |cFF38BDF8(Best of 3)|r" or ""
     t.title:SetText("|cFFFFD100Death Roll Challenge!|r" .. bo3Tag)
-    t.desc:SetText(string.format("%s wants to roll 1-%d for |cFFFFD100%s|r", challenger, cap or 1000, NS.FormatGold(wager or 100)))
+    local wDisp = (wagerItem and wagerItem ~= "") and wagerItem or NS.FormatGold(wager or 0)
+    t.desc:SetText(string.format("%s wants to roll 1-%d for |cFFFFD100%s|r", challenger, cap or 1000, wDisp))
     t.acceptBtn.text:SetText("Accept")
     t.declineBtn.text:SetText("Decline")
     t.acceptBtn:SetScript("OnClick", function()
         t:Hide()
-        NS.Engine:AcceptIncomingInvite(challenger, wager, cap, isChatInvite, bestOf3, replyTarget)
+        NS.Engine:AcceptIncomingInvite(challenger, wager, cap, isChatInvite, bestOf3, replyTarget, wagerItem)
     end)
     t.declineBtn:SetScript("OnClick", function()
         t:Hide()
@@ -927,7 +1210,7 @@ function UI:ShowGroupJoinToast(host, wager, cap, mode, channel)
     local t = self.inviteToast
     local modeLabel = (mode == "LOSER_PAYS_ALL" and "Loser Pays All") or (mode == "ELIMINATION" and "Elimination") or "Last Standing"
     t.title:SetText("|cFFFFD100Group Death Roll Table!|r")
-    t.desc:SetText(string.format("%s (%s): %s | 1-%d", host, modeLabel, NS.FormatGold(wager or 100), cap or 1000))
+    t.desc:SetText(string.format("%s (%s): %s | 1-%d", host, modeLabel, NS.FormatGold(wager or 1), cap or 1000))
     t.acceptBtn.text:SetText("Join Table")
     t.acceptBtn:SetScript("OnClick", function()
         t:Hide()
@@ -1040,6 +1323,14 @@ end
 
 function UI:RefreshAll()
     if not self.main then return end
+    if InCombatLockdown and InCombatLockdown() then
+        if not self.pendingCombatRefresh and NS.LogDebug then
+            NS.LogDebug("COMBAT", "Deferred UI:RefreshAll() until combat ends")
+        end
+        self.pendingCombatRefresh = true
+        return
+    end
+    self.pendingCombatRefresh = false
     local s = NS.Engine.state
 
     local pill = self.main.syncPill
@@ -1098,9 +1389,7 @@ function UI:RefreshAll()
         self.ledgerPanel:Show()
         return
     elseif s.tab == "SETTINGS" then
-        for k, cb in pairs(self.settingsPanel.checks) do
-            cb:SetChecked(NS.db and NS.db[k] and true or false)
-        end
+        self:RefreshSettings()
         self.settingsPanel:Show()
         return
     end
@@ -1109,7 +1398,14 @@ function UI:RefreshAll()
         if s.tab == "DUEL" then
             local p = self.duelSetupPanel
             if not p.oppInput:HasFocus() then p.oppInput:SetText(s.opponent or "") end
-            if not p.wagerInput:HasFocus() then p.wagerInput:SetText(tostring(s.wager or 100)) end
+            if not p.wagerInput:HasFocus() then p.wagerInput:SetText(s.wagerItem or tostring(s.wager or 10)) end
+            if p.wagerChips then
+                for _, chip in ipairs(p.wagerChips) do
+                    local d = chip.presetDef
+                    local isAct = (d.val == "ITEM" and s.wagerItem ~= nil) or (d.val ~= "ITEM" and s.wagerItem == nil and s.wager == d.val)
+                    SetToggleStyle(chip, isAct, d.label)
+                end
+            end
             if not p.capInput:HasFocus() then p.capInput:SetText(tostring(s.startCap or 1000)) end
 
             SetToggleStyle(p.bo1Btn, not s.bestOf3, "Single Round")
@@ -1184,11 +1480,11 @@ function UI:RefreshAll()
         local startCap = math.max(2, tonumber(s.startCap) or 1000)
         local odds = NS.Engine:GetDeathOddsPercent()
 
-        local liveWager = (modeTab == "GROUP") and (s.groupWager or 1) or (s.wager or 10)
+        local liveWagerText = NS.Engine:GetWagerLabel(modeTab == "GROUP")
         if modeTab == "DUEL" and s.bestOf3 then
-            p.potLbl:SetText(string.format("Wager: |cFFFFD100%s|r  (Bo3: %d-%d)", NS.FormatGold(liveWager), s.bo3MyWins or 0, s.bo3OppWins or 0))
+            p.potLbl:SetText(string.format("Wager: |cFFFFD100%s|r  (Bo3: %d-%d)", liveWagerText, s.bo3MyWins or 0, s.bo3OppWins or 0))
         else
-            p.potLbl:SetText("Wager: |cFFFFD100" .. NS.FormatGold(liveWager) .. "|r")
+            p.potLbl:SetText("Wager: |cFFFFD100" .. liveWagerText .. "|r")
         end
 
         if modeTab == "GROUP" and s.groupMode == "ELIMINATION" and s.elimStage == "ELIM_ROUND" then
@@ -1315,25 +1611,38 @@ function UI:RefreshAll()
                 p.tradeBtn:SetAttribute("macrotext", "/trade")
             end
         end
-        local baseW = ((s.activeMode or s.tab) == "GROUP") and (tonumber(s.groupWager) or 1) or (tonumber(s.wager) or 5)
-        p.doubleBtn.text:SetText("Double or Nothing (" .. NS.FormatGold(math.min(NS.MAX_WAGER or 25, baseW * 2)) .. ")")
+        local isGrpPayout = ((s.activeMode or s.tab) == "GROUP")
+        if not isGrpPayout and s.wagerItem and s.wagerItem ~= "" then
+            p.doubleBtn.text:SetText("Rematch (" .. s.wagerItem .. ")")
+        else
+            local baseW = isGrpPayout and (tonumber(s.groupWager) or 1) or (tonumber(s.wager) or 5)
+            p.doubleBtn.text:SetText("Double or Nothing (" .. NS.FormatGold(math.max(1, baseW * 2)) .. ")")
+        end
         p:Show()
     end
 end
 
 function UI:ShowMain()
-    if self.main then
-        self.hiddenForCombat = false
-        if NS.Engine and NS.Engine.state.phase == "SETUP" and NS.Engine.state.tab == "DUEL" then
-            NS.Engine:SyncOpponentFromTarget(false)
-        end
-        self.main:Show()
-        self:RefreshAll()
+    if not self.main then return end
+    if InCombatLockdown and InCombatLockdown() then
+        self.pendingCombatRefresh = true
+        NS.Print("Cannot open Devils Den Death Roller while in combat.")
+        return
     end
+    self.hiddenForCombat = false
+    if NS.Engine and NS.Engine.state.phase == "SETUP" and NS.Engine.state.tab == "DUEL" then
+        NS.Engine:SyncOpponentFromTarget(false)
+    end
+    self.main:Show()
+    self:RefreshAll()
 end
 
 function UI:Toggle()
     if not self.main then return end
+    if InCombatLockdown and InCombatLockdown() then
+        NS.Print("Cannot toggle Devils Den Death Roller while in combat.")
+        return
+    end
     if self.main:IsShown() then
         self.hiddenForCombat = false
         self.main:Hide()
@@ -1343,10 +1652,13 @@ function UI:Toggle()
 end
 
 function UI:ResetPosition()
-    if self.main then
-        self.main:ClearAllPoints()
-        self.main:SetPoint("CENTER")
+    if not self.main then return end
+    if InCombatLockdown and InCombatLockdown() then
+        NS.Print("Cannot reset window position while in combat.")
+        return
     end
+    self.main:ClearAllPoints()
+    self.main:SetPoint("CENTER")
 end
 
 function UI:Init()
@@ -1354,21 +1666,24 @@ function UI:Init()
     self:CreateMinimapButton()
     self:RefreshAll()
 
-    -- Opt-in Auto-Hide in Combat
+    -- Combat lockdown deferred refresh + Opt-in Auto-Hide in Combat
     local cf = CreateFrame("Frame")
     cf:RegisterEvent("PLAYER_REGEN_DISABLED")
     cf:RegisterEvent("PLAYER_REGEN_ENABLED")
     cf:SetScript("OnEvent", function(_, event)
-        if not NS.db or not NS.db.autoHideInCombat or not UI.main then return end
+        if not UI.main then return end
         if event == "PLAYER_REGEN_DISABLED" then
-            if UI.main:IsShown() then
+            if NS.db and NS.db.autoHideInCombat and UI.main:IsShown() and not (InCombatLockdown and InCombatLockdown()) then
                 UI.hiddenForCombat = true
                 UI.main:Hide()
             end
         elseif event == "PLAYER_REGEN_ENABLED" then
-            if UI.hiddenForCombat then
+            if NS.db and NS.db.autoHideInCombat and UI.hiddenForCombat then
                 UI.hiddenForCombat = false
                 UI.main:Show()
+                UI:RefreshAll()
+            elseif UI.pendingCombatRefresh then
+                UI.pendingCombatRefresh = false
                 UI:RefreshAll()
             end
         end

@@ -118,7 +118,7 @@ function Comm:DispatchMessage(msgType, fields, offset, channel, safeSender, repl
     end
 
     if msgType == "INVITE" then
-        local wager = math.min(NS.MAX_WAGER or 25, math.max(0, tonumber(f(2)) or 10))
+        local wager = math.max(0, tonumber(f(2)) or 10)
         local cap = tonumber(f(3)) or 1000
         local first = f(4) or ""
         local bo3 = (f(6) == "1")
@@ -158,7 +158,7 @@ function Comm:DispatchMessage(msgType, fields, offset, channel, safeSender, repl
         Engine:OnRemoteCancel(safeSender)
 
     elseif msgType == "SYNC_START" then
-        local wager = math.min(NS.MAX_WAGER or 25, math.max(0, tonumber(f(2)) or 10))
+        local wager = math.max(0, tonumber(f(2)) or 10)
         local cap = tonumber(f(3)) or 1000
         local first = f(4) or safeSender
         local bo3 = (f(5) == "1")
@@ -167,7 +167,7 @@ function Comm:DispatchMessage(msgType, fields, offset, channel, safeSender, repl
         Engine:OnRemoteMatchStart(safeSender, wager, cap, first, bo3, replyTarget, wagerItem)
 
     elseif msgType == "GRP_OPEN" then
-        local wager = math.min(NS.MAX_WAGER or 25, math.max(1, tonumber(f(2)) or 1))
+        local wager = math.max(1, tonumber(f(2)) or 1)
         local cap = tonumber(f(3)) or 1000
         local mode = f(4) or "LAST_STANDING"
         Engine:OnRemoteGroupOpen(safeSender, wager, cap, mode, channel)

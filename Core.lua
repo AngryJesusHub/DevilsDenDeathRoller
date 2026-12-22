@@ -1,9 +1,10 @@
 local ADDON_NAME, NS = ...
 
 NS.ADDON_NAME = ADDON_NAME
-NS.VERSION = "1.0.3"
-NS.MAX_WAGER = 25
+NS.VERSION = "1.0.4"
 NS.PREFIX = "DDDR"
+NS.DISCORD_URL = "https://discord.gg/8AV8AXJhzJ"
+NS.CURSEFORGE_URL = "https://www.curseforge.com/wow/addons/devils-den-death-roller"
 
 --------------------------------------------------------------------------------
 -- Defaults (clean-slate: all optional/custom features OFF by default)
@@ -169,6 +170,79 @@ end
 
 function NS.Print(msg)
     DEFAULT_CHAT_FRAME:AddMessage("|cFFFFD100[Devils Den Death Roller]|r " .. tostring(msg))
+end
+
+--------------------------------------------------------------------------------
+-- Combat-Safe Read-Only Debug Log & Discord Bug Report Builder
+--------------------------------------------------------------------------------
+NS.debugLog = {}
+
+function NS.LogDebug(tag, msg)
+    local ts = (type(date) == "function" and date("%H:%M:%S")) or "00:00:00"
+    local cFlag = (InCombatLockdown and InCombatLockdown()) and " [COMBAT]" or ""
+    local line = string.format("[%s]%s [%s] %s", ts, cFlag, tostring(tag or "INFO"), tostring(msg or ""))
+    table.insert(NS.debugLog, line)
+    while #NS.debugLog > 150 do
+        table.remove(NS.debugLog, 1)
+    end
+    if NS.UI and NS.UI.debugPopup and NS.UI.debugPopup:IsShown() and NS.UI.RefreshDebugLogPopup then
+        NS.UI:RefreshDebugLogPopup()
+    end
+end
+
+function NS.ClearDebugLog()
+    NS.debugLog = {}
+    if NS.UI and NS.UI.RefreshDebugLogPopup then
+        NS.UI:RefreshDebugLogPopup()
+    end
+end
+
+function NS.BuildBugReportText()
+    local ver, build, _, toc = "?", "?", "?", "?"
+    if type(GetBuildInfo) == "function" then
+        local ok, v, b, d, t = pcall(GetBuildInfo)
+        if ok then
+            ver = NS.SafeString(v) or "?"
+            build = NS.SafeString(b) or "?"
+            toc = NS.SafeString(t) or "?"
+        end
+    end
+    local loc = (type(GetLocale) == "function" and GetLocale()) or "enUS"
+    local grp = NS.GetActiveGroupOnlyChannel() or "SOLO"
+    local inCombat = (InCombatLockdown and InCombatLockdown()) and "YES" or "NO"
+    local s = (NS.Engine and NS.Engine.state) or {}
+    local db = NS.db or {}
+
+    local lines = {
+        "=== Devils Den Death Roller Bug Report ===",
+        string.format("Addon: v%s | Client: %s (build %s, toc %s) | Locale: %s", NS.VERSION, ver, build, toc, loc),
+        string.format("Player: %s (%s) | Group: %s | InCombat: %s", NS.GetPlayerName(), NS.GetPlayerClass(), grp, inCombat),
+        string.format("State: phase=%s mode=%s sync=%s tab=%s dropIn=%s bo3=%s",
+            tostring(s.phase), tostring(s.activeMode or s.tab), tostring(s.syncMode), tostring(s.tab),
+            tostring(s.dropInListening and true or false), tostring(s.bestOf3 and true or false)),
+        string.format("Match: opp=%s wager=%s item=%s cap=%s/%s turn=%s rolls=%s",
+            tostring(s.opponent or "none"), tostring(s.wager), tostring(s.wagerItem or "none"),
+            tostring(s.currentCap), tostring(s.startCap), tostring(s.currentTurn or "none"), tostring(s.rollCount or 0)),
+        string.format("Settings: announce=%s autoDetect=%s sounds=%s timer=%s autoHideCombat=%s minimap=%s",
+            tostring(db.announceChat and true or false), tostring(db.autoDetectChat and true or false),
+            tostring(db.soundEffects and true or false), tostring(db.turnTimerEnabled and true or false),
+            tostring(db.autoHideInCombat and true or false), tostring(db.showMinimapButton and true or false)),
+        "",
+        "--- Recent Debug Events (last 20) ---",
+    }
+    local total = #NS.debugLog
+    if total == 0 then
+        lines[#lines + 1] = "(No debug events logged yet this session)"
+    else
+        local startIdx = math.max(1, total - 19)
+        for i = startIdx, total do
+            lines[#lines + 1] = NS.debugLog[i]
+        end
+    end
+    lines[#lines + 1] = ""
+    lines[#lines + 1] = "Describe what happened:"
+    lines[#lines + 1] = "(paste this report in Discord: " .. NS.DISCORD_URL .. ")"
+    return table.concat(lines, "\n")
 end
 
 function NS.PlaySoundSafe(soundKitID)
@@ -422,19 +496,12 @@ function NS.InitDB()
     if type(DevilsDenDeathRollerCharDB) ~= "table" then DevilsDenDeathRollerCharDB = {} end
     CopyDefaults(DevilsDenDeathRollerDB, NS.DB_DEFAULTS)
     CopyDefaults(DevilsDenDeathRollerCharDB, NS.CHAR_DEFAULTS)
-    -- Clamp legacy/out-of-range SavedVariables on load
-    local maxW = NS.MAX_WAGER or 25
-    if type(DevilsDenDeathRollerDB.defaultWager) ~= "number" or DevilsDenDeathRollerDB.defaultWager < 1 then
+    -- Validate SavedVariables on load (no upper wager cap)
+    if type(DevilsDenDeathRollerDB.defaultWager) ~= "number" or DevilsDenDeathRollerDB.defaultWager < 0 then
         DevilsDenDeathRollerDB.defaultWager = 10
-    elseif DevilsDenDeathRollerDB.defaultWager > maxW then
-        DevilsDenDeathRollerDB.defaultWager = maxW
     end
-    if type(DevilsDenDeathRollerCharDB.lastWager) == "number" then
-        if DevilsDenDeathRollerCharDB.lastWager < 1 then
-            DevilsDenDeathRollerCharDB.lastWager = 1
-        elseif DevilsDenDeathRollerCharDB.lastWager > maxW then
-            DevilsDenDeathRollerCharDB.lastWager = maxW
-        end
+    if type(DevilsDenDeathRollerCharDB.lastWager) == "number" and DevilsDenDeathRollerCharDB.lastWager < 0 then
+        DevilsDenDeathRollerCharDB.lastWager = 1
     end
     if DevilsDenDeathRollerDB.groupChannel == "GUILD" then
         DevilsDenDeathRollerDB.groupChannel = "PARTY"
@@ -681,6 +748,16 @@ boot:SetScript("OnEvent", function(_, event, arg1)
                 if NS.db then NS.db.point = nil end
                 if NS.UI and NS.UI.ResetPosition then NS.UI:ResetPosition() end
                 NS.Print("Window position reset.")
+            elseif cmd == "report" then
+                if NS.UI and NS.UI.ShowBugReportPopup then NS.UI:ShowBugReportPopup() end
+            elseif cmd == "debug" then
+                if NS.UI and NS.UI.ShowDebugLogPopup then NS.UI:ShowDebugLogPopup() end
+            elseif cmd == "about" then
+                if NS.Engine and NS.Engine.state then
+                    NS.Engine.state.tab = "SETTINGS"
+                    NS.Engine.state.settingsSubTab = "ABOUT"
+                end
+                if NS.UI and NS.UI.ShowMain then NS.UI:ShowMain() end
             else
                 if NS.UI and NS.UI.Toggle then NS.UI:Toggle() end
             end

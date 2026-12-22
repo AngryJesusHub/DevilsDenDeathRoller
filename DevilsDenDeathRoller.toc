@@ -2,7 +2,7 @@
 ## Title: |cFFFFD100Devils Den Death Roller|r
 ## Notes: Modern dark-glass 1-1000 Death Roll gambling addon for WoW: Forever by Angry Jesus. Auto-detecting Synced/Host dual mode, 1v1 & Group Tables (Last Standing, Loser Pays All, Elimination), 30s chat lobby with rules, Nudge, Kick AFK, live Trade Net Tab verification, and W/L ledger.
 ## Author: Angry Jesus
-## Version: 1.0.3
+## Version: 1.0.4
 ## IconTexture: Interface\AddOns\DevilsDenDeathRoller\Media\Icon
 ## Category: Angry Jesus Addons
 ## Category-enUS: Angry Jesus Addons
