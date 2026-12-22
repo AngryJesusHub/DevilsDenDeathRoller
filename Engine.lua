@@ -66,7 +66,8 @@ end
 function Engine:IsMyTurn()
     local s = self.state
     if s.phase ~= "LIVE" then return false end
-    if s.dropInListening then return true end
+    if s.rollPendingUntil and GetTime() < s.rollPendingUntil then return false end
+    if s.dropInListening then return (s.rollCount or 0) == 0 end
     local mode = s.activeMode or s.tab
     if mode == "DUEL" and s.syncMode == "HOST" and (s.rollCount or 0) == 0 then
         return true
@@ -109,6 +110,7 @@ function Engine:ResetToSetup(keepOpponent)
     s.bo3MyWins = 0
     s.bo3OppWins = 0
     s.dropInListening = false
+    s.rollPendingUntil = nil
     s.currentTurn = nil
     s.lastRoller = nil
     s.lastRoll = nil
@@ -868,15 +870,38 @@ end
 -- Rolling & System Chat Parsing (Single Source of Truth)
 --------------------------------------------------------------------------------
 function Engine:DoMyRoll()
-    if self.state.phase ~= "LIVE" then return end
+    local s = self.state
+    if s.phase ~= "LIVE" then return end
+    if s.rollPendingUntil and GetTime() < s.rollPendingUntil then return end
     if not self:IsMyTurn() then
-        self:SetNotice("Waiting on " .. tostring(self.state.currentTurn or "opponent") .. " to roll.", "WARN")
+        self:SetNotice("Waiting on " .. tostring(s.currentTurn or "opponent") .. " to roll.", "WARN")
         return
     end
-    local cap = math.max(2, tonumber(self.state.currentCap) or 1000)
-    if type(RandomRoll) == "function" then
-        pcall(RandomRoll, 1, cap)
+    -- Lock immediately to prevent double-clicks / latency double-rolls before CHAT_MSG_SYSTEM returns
+    s.rollPendingUntil = GetTime() + 2.5
+    if NS.UI and NS.UI.livePanel and NS.UI.livePanel.rollBtn then
+        local rb = NS.UI.livePanel.rollBtn
+        rb:Disable()
+        rb.flashBlue = false
+        rb.text:SetText("|cFFCBD5E1ROLLING...|r")
     end
+    local cap = math.max(2, tonumber(s.currentCap) or 1000)
+    if type(RandomRoll) == "function" then
+        local ok = pcall(RandomRoll, 1, cap)
+        if not ok then
+            s.rollPendingUntil = nil
+            if NS.UI and NS.UI.RefreshAll then NS.UI:RefreshAll() end
+        end
+    else
+        s.rollPendingUntil = nil
+    end
+    -- Safety fallback: if server drops the roll packet, unlock after 2.6s
+    C_Timer.After(2.6, function()
+        if Engine.state.rollPendingUntil and GetTime() >= Engine.state.rollPendingUntil then
+            Engine.state.rollPendingUntil = nil
+            if NS.UI and NS.UI.RefreshAll then NS.UI:RefreshAll() end
+        end
+    end)
 end
 
 function Engine:HandleSystemRoll(roller, roll, minR, maxR)
@@ -884,11 +909,19 @@ function Engine:HandleSystemRoll(roller, roll, minR, maxR)
     if s.phase ~= "LIVE" then return end
     if minR ~= 1 then return end
 
+    if NS.SamePlayer(roller, NS.GetPlayerName()) then
+        s.rollPendingUntil = nil
+    end
+
     local activeMode = s.activeMode or s.tab
     if activeMode == "DUEL" and s.dropInListening then
         if maxR ~= s.currentCap then return end
         local me = NS.GetPlayerName()
         if NS.SamePlayer(roller, me) then
+            if (s.rollCount or 0) > 0 then
+                self:SetNotice("You already rolled " .. tostring(s.currentCap) .. "! Waiting for an opponent to /roll " .. tostring(s.currentCap) .. "...", "WARN")
+                return
+            end
             s.currentCap = roll
             s.lastRoller = me
             s.lastRoll = roll
@@ -1090,6 +1123,7 @@ function Engine:FinishDuel(winner, loser)
     local entry = NS.RecordMatch({
         opponent = s.opponent,
         wager = s.wager,
+        wagerItem = s.wagerItem,
         cap = s.startCap,
         won = iWon,
         mode = (s.wagerItem and ("1v1 (" .. s.wagerItem .. ")")) or (s.bestOf3 and "1v1 (Bo3)" or "1v1"),
