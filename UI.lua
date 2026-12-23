@@ -161,13 +161,15 @@ function UI:CreateMainWindow()
     local tabDefs = {
         { id = "DUEL",     label = NS.L.TAB_DUEL },
         { id = "GROUP",    label = NS.L.TAB_GROUP },
+        { id = "SIDEBETS", label = NS.L.TAB_SIDEBETS },
         { id = "LEDGER",   label = NS.L.TAB_LEDGER },
         { id = "SETTINGS", label = NS.L.TAB_SETTINGS },
     }
-    local tabW = 81
+    local tabW = 64
     for i, def in ipairs(tabDefs) do
         local tb = CreateButton(tabBar, tabW, 24, def.label)
         tb:SetPoint("LEFT", (i - 1) * (tabW + 4), 0)
+        tb.text:SetFontObject("GameFontHighlightSmall")
         tb:SetScript("OnClick", function()
             local s = NS.Engine.state
             if s.phase == "LIVE" and (def.id == "DUEL" or def.id == "GROUP") then
@@ -210,12 +212,176 @@ function UI:CreateMainWindow()
     self.main = f
     self:BuildDuelSetupPanel(content)
     self:BuildGroupSetupPanel(content)
+    self:BuildSideBetsPanel(content)
     self:BuildLiveRollPanel(content)
     self:BuildPayoutPanel(content)
     self:BuildLedgerPanel(content)
     self:BuildSettingsPanel(content)
+    self:CreateSideBetDock(f)
 
     f:Hide()
+end
+
+--------------------------------------------------------------------------------
+-- Attached Side-Bet Dock (Stays Open Beside Main Roll Window While Bets Exist)
+--------------------------------------------------------------------------------
+function UI:CreateSideBetDock(mainFrame)
+    local dock = CreateFrame("Frame", "DevilsDenDeathRollerSideBetDock", mainFrame, BackdropTemplateMixin and "BackdropTemplate")
+    dock:SetSize(256, 120)
+    dock:SetPoint("TOPLEFT", mainFrame, "TOPRIGHT", 6, 0)
+    dock:SetFrameStrata("HIGH")
+    ApplyGlass(dock, C.bg, C.gold)
+    dock:Hide()
+
+    local accent = dock:CreateTexture(nil, "OVERLAY")
+    accent:SetPoint("TOPLEFT", 1, -1)
+    accent:SetPoint("TOPRIGHT", -1, -1)
+    accent:SetHeight(2)
+    accent:SetColorTexture(C.gold[1], C.gold[2], C.gold[3], 0.9)
+
+    local hdr = dock:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    hdr:SetPoint("TOPLEFT", 10, -10)
+    hdr:SetText("|cFFFFD100SIDE BETS|r")
+    dock.hdr = hdr
+
+    local addBtn = CreateButton(dock, 48, 18, "+ Bet", { 0.12, 0.44, 0.32, 0.95 }, C.emerald)
+    addBtn:SetPoint("TOPRIGHT", -8, -7)
+    addBtn.text:SetFontObject("GameFontHighlightSmall")
+    addBtn:SetScript("OnClick", function()
+        if NS.Engine and NS.Engine.state then
+            NS.Engine.state.tab = "SIDEBETS"
+            UI:RefreshAll()
+        end
+    end)
+
+    local clearBtn = CreateButton(dock, 46, 18, "Clear", C.card, C.border)
+    clearBtn:SetPoint("RIGHT", addBtn, "LEFT", -4, 0)
+    clearBtn.text:SetFontObject("GameFontHighlightSmall")
+    clearBtn:SetScript("OnClick", function()
+        if NS.Engine then NS.Engine:ClearSettledSideBets() end
+    end)
+    clearBtn:Hide()
+    dock.clearBtn = clearBtn
+
+    dock.rows = {}
+    for i = 1, 6 do
+        local row = CreateFrame("Frame", nil, dock, BackdropTemplateMixin and "BackdropTemplate")
+        row:SetPoint("TOPLEFT", 8, -32 - (i - 1) * 48)
+        row:SetPoint("TOPRIGHT", -8, -32 - (i - 1) * 48)
+        row:SetHeight(44)
+        ApplyGlass(row, C.card, C.border)
+
+        row.line1 = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        row.line1:SetPoint("TOPLEFT", 6, -5)
+        row.line1:SetPoint("TOPRIGHT", -6, -5)
+        row.line1:SetJustifyH("LEFT")
+
+        row.line2 = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        row.line2:SetPoint("BOTTOMLEFT", 6, 5)
+        row.line2:SetPoint("RIGHT", -92, 0)
+        row.line2:SetJustifyH("LEFT")
+
+        row.btn1 = CreateButton(row, 40, 17, "Won", { 0.12, 0.48, 0.34, 0.96 }, C.emerald)
+        row.btn1:SetPoint("BOTTOMRIGHT", -46, 4)
+        row.btn1.text:SetFontObject("GameFontHighlightSmall")
+        row.btn1:Hide()
+
+        row.btn2 = CreateButton(row, 40, 17, "Lost", { 0.30, 0.12, 0.14, 0.95 }, C.crimson)
+        row.btn2:SetPoint("BOTTOMRIGHT", -4, 4)
+        row.btn2.text:SetFontObject("GameFontHighlightSmall")
+        row.btn2:Hide()
+
+        row:Hide()
+        dock.rows[i] = row
+    end
+
+    self.sideBetDock = dock
+end
+
+function UI:RefreshSideBetDock()
+    if not self.sideBetDock then return end
+    if InCombatLockdown and InCombatLockdown() then return end
+    local s = NS.Engine and NS.Engine.state
+    local bets = (s and s.sideBets) or {}
+    if #bets == 0 or (s and s.tab == "SIDEBETS") then
+        self.sideBetDock:Hide()
+        return
+    end
+
+    local hasSettled = false
+    for _, b in ipairs(bets) do
+        if b.status == "SETTLED" then hasSettled = true; break end
+    end
+    if self.sideBetDock.clearBtn then
+        if hasSettled then self.sideBetDock.clearBtn:Show() else self.sideBetDock.clearBtn:Hide() end
+    end
+
+    local visible = math.min(6, #bets)
+    self.sideBetDock.hdr:SetText(string.format("|cFFFFD100SIDE BETS (%d)|r", #bets))
+    self.sideBetDock:SetHeight(40 + visible * 48)
+
+    local me = NS.GetPlayerName()
+    for i = 1, 6 do
+        local row = self.sideBetDock.rows[i]
+        local b = bets[i]
+        row.btn1:Hide()
+        row.btn2:Hide()
+        if b then
+            local wDisp = (b.wagerItem and b.wagerItem ~= "") and b.wagerItem or NS.FormatGold(b.wager)
+            local isMine = NS.SamePlayer(b.maker, me)
+            local scopeShort = NS.Engine:GetSideBetScopeShort(b.scope, b)
+            if b.status == "SETTLED" then
+                row:SetBackdropBorderColor(C.gold[1], C.gold[2], C.gold[3], 0.95)
+                row.line1:SetText(string.format("|cFFFFD100[PAY]|r |cFF34D399%s|r collects |cFFFFD100%s|r", b.winner or "?", wDisp))
+                local lbl = (b.settledLabel and b.settledLabel ~= "") and (" (" .. b.settledLabel .. ")") or ""
+                row.line2:SetText(string.format("from |cFFF87171%s|r%s", b.loser or "?", lbl))
+                row.btn2.text:SetText("X")
+                row.btn2:SetBackdropColor(0.20, 0.22, 0.28, 0.95)
+                row.btn2:SetBackdropBorderColor(C.border[1], C.border[2], C.border[3], 1)
+                row.btn2.borderNormal = C.border
+                row.btn2:SetScript("OnClick", function() NS.Engine:DismissSideBet(b.id) end)
+                row.btn2:Show()
+            elseif b.status == "OPEN" then
+                row:SetBackdropBorderColor(C.amber[1], C.amber[2], C.amber[3], 0.85)
+                row.line1:SetText(string.format("|cFFF5C451[OPEN]|r %s backs |cFF38BDF8%s|r", b.maker, b.backing))
+                row.line2:SetText(string.format("|cFFFFD100%s|r  |cFF94A3B8%s|r", wDisp, scopeShort))
+                if isMine then
+                    row.btn2.text:SetText("Cancel")
+                    row.btn2:SetBackdropColor(0.30, 0.12, 0.14, 0.95)
+                    row.btn2:SetBackdropBorderColor(C.crimson[1], C.crimson[2], C.crimson[3], 1)
+                    row.btn2.borderNormal = C.crimson
+                    row.btn2:SetScript("OnClick", function() NS.Engine:CancelSideBet(b.id) end)
+                    row.btn2:Show()
+                else
+                    row.btn2.text:SetText("Take")
+                    row.btn2:SetBackdropColor(0.12, 0.48, 0.34, 0.96)
+                    row.btn2:SetBackdropBorderColor(C.emerald[1], C.emerald[2], C.emerald[3], 1)
+                    row.btn2.borderNormal = C.emerald
+                    row.btn2:SetScript("OnClick", function() NS.Engine:TakeSideBet(b.id) end)
+                    row.btn2:Show()
+                end
+            else
+                row:SetBackdropBorderColor(C.emerald[1], C.emerald[2], C.emerald[3], 0.85)
+                row.line1:SetText(string.format("|cFF34D399[LOCK]|r %s vs %s", b.maker, b.taker or "?"))
+                row.line2:SetText(string.format("|cFF38BDF8%s|r (%s) |cFFF5C451%s|r", b.backing, wDisp, scopeShort))
+                if isMine or NS.SamePlayer(b.taker, me) then
+                    row.btn1.text:SetText("Won")
+                    row.btn1:SetScript("OnClick", function() NS.Engine:ManualSettleSideBet(b.id, true) end)
+                    row.btn1:Show()
+                    row.btn2.text:SetText("Lost")
+                    row.btn2:SetBackdropColor(0.30, 0.12, 0.14, 0.95)
+                    row.btn2:SetBackdropBorderColor(C.crimson[1], C.crimson[2], C.crimson[3], 1)
+                    row.btn2.borderNormal = C.crimson
+                    row.btn2:SetScript("OnClick", function() NS.Engine:ManualSettleSideBet(b.id, false) end)
+                    row.btn2:Show()
+                end
+            end
+            row:Show()
+        else
+            row:Hide()
+        end
+    end
+    self.sideBetDock:Show()
 end
 
 --------------------------------------------------------------------------------
@@ -326,6 +492,7 @@ function UI:BuildDuelSetupPanel(parent)
     bo1Btn:SetPoint("BOTTOMLEFT", 10, 10)
     bo1Btn:SetScript("OnClick", function()
         NS.Engine.state.bestOf3 = false
+        NS.Engine.state.sideBetScope = "SINGLE"
         UI:RefreshAll()
     end)
     p.bo1Btn = bo1Btn
@@ -334,6 +501,9 @@ function UI:BuildDuelSetupPanel(parent)
     bo3Btn:SetPoint("BOTTOMRIGHT", -10, 10)
     bo3Btn:SetScript("OnClick", function()
         NS.Engine.state.bestOf3 = true
+        if NS.Engine.state.sideBetScope == "SINGLE" then
+            NS.Engine.state.sideBetScope = "BO3_ALL"
+        end
         UI:RefreshAll()
     end)
     p.bo3Btn = bo3Btn
@@ -348,6 +518,13 @@ function UI:BuildDuelSetupPanel(parent)
     hostBtn:SetPoint("BOTTOMLEFT", 0, 2)
     hostBtn:SetScript("OnClick", function() NS.Engine:StartDuelChallenge(true) end)
     p.hostBtn = hostBtn
+
+    local cancelWaitBtn = CreateButton(p, 336, 26, "CANCEL CHALLENGE", { 0.42, 0.10, 0.13, 0.96 }, C.crimson)
+    cancelWaitBtn:SetPoint("BOTTOMLEFT", 0, 2)
+    cancelWaitBtn.text:SetTextColor(1, 0.9, 0.9)
+    cancelWaitBtn:SetScript("OnClick", function() NS.Engine:CancelPendingChallenge() end)
+    cancelWaitBtn:Hide()
+    p.cancelWaitBtn = cancelWaitBtn
 
     self.duelSetupPanel = p
 end
@@ -680,6 +857,241 @@ function UI:BuildPayoutPanel(parent)
 end
 
 --------------------------------------------------------------------------------
+-- SIDE BETS TAB (1-to-1 Matched Spectator & Player Side Bets)
+--------------------------------------------------------------------------------
+function UI:BuildSideBetsPanel(parent)
+    local p = CreateFrame("Frame", nil, parent)
+    p:SetAllPoints()
+
+    local formCard = CreateFrame("Frame", nil, p, BackdropTemplateMixin and "BackdropTemplate")
+    formCard:SetPoint("TOPLEFT", 0, -4)
+    formCard:SetPoint("TOPRIGHT", 0, -4)
+    formCard:SetHeight(166)
+    ApplyGlass(formCard, C.card, C.border)
+
+    local bLbl = formCard:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    bLbl:SetPoint("TOPLEFT", 10, -8)
+    bLbl:SetText("BACKING (WHO WINS)")
+    bLbl:SetTextColor(C.cyan[1], C.cyan[2], C.cyan[3])
+
+    local backIn = CreateInput(formCard, 152, 24, false)
+    backIn:SetPoint("TOPLEFT", 10, -24)
+    backIn:SetScript("OnEditFocusLost", function(self)
+        NS.Engine.state.sideBetBacking = NS.StripRealm(self:GetText())
+    end)
+    p.backIn = backIn
+
+    local tgtBtn = CreateButton(formCard, 56, 24, NS.L.BTN_TARGET)
+    tgtBtn:SetPoint("LEFT", backIn, "RIGHT", 4, 0)
+    tgtBtn:SetScript("OnClick", function()
+        if NS.SafeUnitIsPlayer("target") then
+            local tDisp = NS.GetUnitFullNames("target")
+            if tDisp then
+                NS.Engine.state.sideBetBacking = tDisp
+                backIn:SetText(tDisp)
+                UI:RefreshSideBets()
+            end
+        else
+            NS.Engine:SetNotice("Target a player to back in a Side Bet.", "WARN")
+        end
+    end)
+
+    local wLbl = formCard:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    wLbl:SetPoint("TOPLEFT", 232, -8)
+    wLbl:SetText("WAGER")
+    wLbl:SetTextColor(C.gold[1], C.gold[2], C.gold[3])
+
+    local wagerIn = CreateInput(formCard, 94, 24, false)
+    wagerIn:SetPoint("TOPLEFT", 232, -24)
+    wagerIn:SetScript("OnEditFocusLost", function(self)
+        NS.Engine:SetSideBetWager(self:GetText())
+    end)
+    p.wagerIn = wagerIn
+
+    p.wagerChips = {}
+    local presets = {
+        { val = 1,      label = "1g" },
+        { val = 5,      label = "5g" },
+        { val = 10,     label = "10g" },
+        { val = 25,     label = "25g" },
+        { val = "ITEM", label = "Item" },
+    }
+    for i, def in ipairs(presets) do
+        local chip = CreateButton(formCard, 60, 20, def.label)
+        chip:SetPoint("TOPLEFT", 10 + (i - 1) * 64, -56)
+        chip.presetDef = def
+        chip:SetScript("OnClick", function()
+            wagerIn:ClearFocus()
+            if def.val == "ITEM" then
+                NS.Engine:SetSideBetWager("Item")
+            else
+                NS.Engine:SetSideBetWager(def.val)
+            end
+        end)
+        p.wagerChips[i] = chip
+    end
+
+    p.scopeChips = {}
+    local scopes = {
+        { val = "SINGLE",    label = "1 Round",     w = 102, x = 10  },
+        { val = "BO3_ALL",   label = "Bo3 Full",    w = 102, x = 116 },
+        { val = "BO3_ROUND", label = "Bo3 Each Rd", w = 104, x = 222 },
+    }
+    for i, sc in ipairs(scopes) do
+        local sBtn = CreateButton(formCard, sc.w, 22, sc.label)
+        sBtn:SetPoint("TOPLEFT", sc.x, -84)
+        sBtn.scopeDef = sc
+        sBtn:SetScript("OnClick", function()
+            NS.Engine:SetSideBetScope(sc.val)
+        end)
+        p.scopeChips[i] = sBtn
+    end
+
+    local postBtn = CreateButton(formCard, 316, 30, "POST SIDE BET", { 0.12, 0.48, 0.34, 0.96 }, C.emerald)
+    postBtn:SetPoint("BOTTOM", 0, 10)
+    postBtn.text:SetTextColor(1, 1, 1)
+    postBtn:SetScript("OnClick", function()
+        backIn:ClearFocus()
+        wagerIn:ClearFocus()
+        NS.Engine:PostSideBet(backIn:GetText(), wagerIn:GetText(), NS.Engine.state.sideBetScope)
+    end)
+    p.postBtn = postBtn
+
+    local listCard = CreateFrame("Frame", nil, p, BackdropTemplateMixin and "BackdropTemplate")
+    listCard:SetPoint("TOPLEFT", formCard, "BOTTOMLEFT", 0, -8)
+    listCard:SetPoint("BOTTOMRIGHT", 0, 4)
+    ApplyGlass(listCard, C.card, C.border)
+
+    local lTitle = listCard:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    lTitle:SetPoint("TOPLEFT", 10, -8)
+    lTitle:SetText("ACTIVE & SETTLED SIDE BETS")
+    lTitle:SetTextColor(C.gold[1], C.gold[2], C.gold[3])
+    p.lTitle = lTitle
+
+    local clearPaidBtn = CreateButton(listCard, 66, 18, "Clear Paid", C.card, C.border)
+    clearPaidBtn:SetPoint("TOPRIGHT", -8, -5)
+    clearPaidBtn.text:SetFontObject("GameFontHighlightSmall")
+    clearPaidBtn:SetScript("OnClick", function()
+        NS.Engine:ClearSettledSideBets()
+    end)
+    clearPaidBtn:Hide()
+    p.clearPaidBtn = clearPaidBtn
+
+    p.rows = {}
+    for i = 1, 5 do
+        local row = CreateFrame("Frame", nil, listCard)
+        row:SetPoint("TOPLEFT", 8, -26 - (i - 1) * 28)
+        row:SetPoint("TOPRIGHT", -8, -26 - (i - 1) * 28)
+        row:SetHeight(24)
+
+        row.text = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        row.text:SetPoint("LEFT", 2, 0)
+        row.text:SetPoint("RIGHT", -94, 0)
+        row.text:SetJustifyH("LEFT")
+
+        row.btn1 = CreateButton(row, 44, 20, "Won", { 0.12, 0.48, 0.34, 0.96 }, C.emerald)
+        row.btn1:SetPoint("RIGHT", -46, 0)
+        row.btn1.text:SetFontObject("GameFontHighlightSmall")
+        row.btn1:Hide()
+
+        row.btn2 = CreateButton(row, 44, 20, "Lost", { 0.30, 0.12, 0.14, 0.95 }, C.crimson)
+        row.btn2:SetPoint("RIGHT", 0, 0)
+        row.btn2.text:SetFontObject("GameFontHighlightSmall")
+        row.btn2:Hide()
+
+        p.rows[i] = row
+    end
+
+    self.sideBetsPanel = p
+end
+
+function UI:RefreshSideBets()
+    if not self.sideBetsPanel then return end
+    local p = self.sideBetsPanel
+    local s = NS.Engine.state
+    local me = NS.GetPlayerName()
+
+    if not p.backIn:HasFocus() then p.backIn:SetText(s.sideBetBacking or "") end
+    if not p.wagerIn:HasFocus() then p.wagerIn:SetText(s.sideBetItem or tostring(s.sideBetWager or 5)) end
+    for _, chip in ipairs(p.wagerChips) do
+        local d = chip.presetDef
+        local isAct = (d.val == "ITEM" and s.sideBetItem ~= nil) or (d.val ~= "ITEM" and s.sideBetItem == nil and s.sideBetWager == d.val)
+        SetToggleStyle(chip, isAct, d.label)
+    end
+    for _, sBtn in ipairs(p.scopeChips) do
+        local sc = sBtn.scopeDef
+        SetToggleStyle(sBtn, (s.sideBetScope or "SINGLE") == sc.val, sc.label)
+    end
+
+    local bets = s.sideBets or {}
+    local hasSettled = false
+    for _, b in ipairs(bets) do
+        if b.status == "SETTLED" then hasSettled = true; break end
+    end
+    if p.clearPaidBtn then
+        if hasSettled then p.clearPaidBtn:Show() else p.clearPaidBtn:Hide() end
+    end
+
+    for i = 1, 5 do
+        local row = p.rows[i]
+        local b = bets[i]
+        row.btn1:Hide()
+        row.btn2:Hide()
+        if b then
+            local wDisp = (b.wagerItem and b.wagerItem ~= "") and b.wagerItem or NS.FormatGold(b.wager)
+            local isMine = NS.SamePlayer(b.maker, me)
+            local scopeShort = NS.Engine:GetSideBetScopeShort(b.scope, b)
+            if b.status == "SETTLED" then
+                local lbl = (b.settledLabel and b.settledLabel ~= "") and (" (" .. b.settledLabel .. ")") or ""
+                row.text:SetText(string.format("|cFFFFD100[PAY]|r |cFF34D399%s|r collects |cFFFFD100%s|r from |cFFF87171%s|r%s", b.winner or "?", wDisp, b.loser or "?", lbl))
+                row.btn2.text:SetText("X")
+                row.btn2:SetBackdropColor(0.20, 0.22, 0.28, 0.95)
+                row.btn2:SetBackdropBorderColor(C.border[1], C.border[2], C.border[3], 1)
+                row.btn2.borderNormal = C.border
+                row.btn2:SetScript("OnClick", function() NS.Engine:DismissSideBet(b.id) end)
+                row.btn2:Show()
+            elseif b.status == "OPEN" then
+                row.text:SetText(string.format("|cFFF5C451[OPEN]|r %s backs |cFF38BDF8%s|r (%s · %s)", b.maker, b.backing, wDisp, scopeShort))
+                if isMine then
+                    row.btn2.text:SetText("Cancel")
+                    row.btn2:SetBackdropColor(0.30, 0.12, 0.14, 0.95)
+                    row.btn2:SetBackdropBorderColor(C.crimson[1], C.crimson[2], C.crimson[3], 1)
+                    row.btn2.borderNormal = C.crimson
+                    row.btn2:SetScript("OnClick", function() NS.Engine:CancelSideBet(b.id) end)
+                    row.btn2:Show()
+                else
+                    row.btn2.text:SetText("Take")
+                    row.btn2:SetBackdropColor(0.12, 0.48, 0.34, 0.96)
+                    row.btn2:SetBackdropBorderColor(C.emerald[1], C.emerald[2], C.emerald[3], 1)
+                    row.btn2.borderNormal = C.emerald
+                    row.btn2:SetScript("OnClick", function() NS.Engine:TakeSideBet(b.id) end)
+                    row.btn2:Show()
+                end
+            else
+                row.text:SetText(string.format("|cFF34D399[LOCK]|r %s vs %s on |cFF38BDF8%s|r (%s · %s)", b.maker, b.taker or "?", b.backing, wDisp, scopeShort))
+                if isMine or NS.SamePlayer(b.taker, me) then
+                    row.btn1.text:SetText("Won")
+                    row.btn1:SetScript("OnClick", function() NS.Engine:ManualSettleSideBet(b.id, true) end)
+                    row.btn1:Show()
+                    row.btn2.text:SetText("Lost")
+                    row.btn2:SetBackdropColor(0.30, 0.12, 0.14, 0.95)
+                    row.btn2:SetBackdropBorderColor(C.crimson[1], C.crimson[2], C.crimson[3], 1)
+                    row.btn2.borderNormal = C.crimson
+                    row.btn2:SetScript("OnClick", function() NS.Engine:ManualSettleSideBet(b.id, false) end)
+                    row.btn2:Show()
+                end
+            end
+            row:Show()
+        elseif i == 1 then
+            row.text:SetText("|cFF64748BNo active side bets. Back a roller & post one above!|r")
+            row:Show()
+        else
+            row:Hide()
+        end
+    end
+end
+
+--------------------------------------------------------------------------------
 -- LEDGER TAB (History | Net Debts | Session Leaderboard)
 --------------------------------------------------------------------------------
 function UI:BuildLedgerPanel(parent)
@@ -916,15 +1328,16 @@ function UI:BuildSettingsPanel(parent)
     local p = CreateFrame("Frame", nil, parent)
     p:SetAllPoints()
 
-    -- Sub-tabs: Options | About
+    -- Sub-tabs: Options | Blacklist | About
     p.subTabs = {}
     local subs = {
-        { id = "OPTIONS", label = "Options" },
-        { id = "ABOUT",   label = "About" },
+        { id = "OPTIONS",   label = "Options" },
+        { id = "BLACKLIST", label = "Blacklist" },
+        { id = "ABOUT",     label = "About" },
     }
     for i, def in ipairs(subs) do
-        local b = CreateButton(p, 164, 22, def.label)
-        b:SetPoint("TOPLEFT", (i - 1) * 172, -4)
+        local b = CreateButton(p, 108, 22, def.label)
+        b:SetPoint("TOPLEFT", (i - 1) * 114, -4)
         b:SetScript("OnClick", function()
             NS.Engine.state.settingsSubTab = def.id
             UI:RefreshSettings()
@@ -944,13 +1357,15 @@ function UI:BuildSettingsPanel(parent)
         { key = "soundEffects",      label = NS.L.OPT_SOUNDS },
         { key = "turnTimerEnabled",  label = NS.L.OPT_TIMER },
         { key = "autoHideInCombat",  label = "Auto-hide window in combat (reopens after fight)" },
+        { key = "blockAllInvites",   label = "|cFFF87171Block all invites (sends random Shame whisper)|r" },
+        { key = "leaderAssistOnly",  label = "|cFFF5C451Group: Leader / Assist only (blocks DR otherwise)|r" },
         { key = "showMinimapButton", label = NS.L.OPT_MINIMAP },
     }
 
     p.checks = {}
     for i, opt in ipairs(opts) do
         local cb = CreateFrame("CheckButton", nil, optCard, "UICheckButtonTemplate")
-        cb:SetPoint("TOPLEFT", 12, -14 - (i - 1) * 32)
+        cb:SetPoint("TOPLEFT", 12, -10 - (i - 1) * 28)
         cb:SetSize(24, 24)
         local lbl = optCard:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
         lbl:SetPoint("LEFT", cb, "RIGHT", 6, 0)
@@ -965,8 +1380,18 @@ function UI:BuildSettingsPanel(parent)
         p.checks[opt.key] = cb
     end
 
+    local groupLockBtn = CreateButton(optCard, 312, 24, "Lock Group DR (Leader / Assist)", { 0.30, 0.12, 0.14, 0.95 }, C.crimson)
+    groupLockBtn:SetPoint("BOTTOMLEFT", 12, 34)
+    groupLockBtn.text:SetFontObject("GameFontHighlightSmall")
+    groupLockBtn:SetScript("OnClick", function()
+        if NS.Engine and NS.Engine.ToggleGroupLock then
+            NS.Engine:ToggleGroupLock()
+        end
+    end)
+    p.groupLockBtn = groupLockBtn
+
     local ver = optCard:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    ver:SetPoint("BOTTOMLEFT", 14, 14)
+    ver:SetPoint("BOTTOMLEFT", 14, 12)
     ver:SetTextColor(C.muted[1], C.muted[2], C.muted[3])
     ver:SetText("Devils Den Death Roller v" .. NS.VERSION .. " by Angry Jesus  |  /dr")
     p.optCard = optCard
@@ -1042,6 +1467,75 @@ function UI:BuildSettingsPanel(parent)
     cfBox:SetPoint("TOPLEFT", 10, -52)
     cfBox:SetPoint("TOPRIGHT", -10, -52)
 
+    -- Sub-panel 3: Blacklist (Requires First + Last Name)
+    local blCard = CreateFrame("Frame", nil, p, BackdropTemplateMixin and "BackdropTemplate")
+    blCard:SetPoint("TOPLEFT", 0, -32)
+    blCard:SetPoint("BOTTOMRIGHT", 0, 4)
+    ApplyGlass(blCard, C.card, C.border)
+    blCard:Hide()
+    p.blCard = blCard
+
+    local blHdr = blCard:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    blHdr:SetPoint("TOPLEFT", 10, -10)
+    blHdr:SetText("PLAYER BLACKLIST (FIRST + LAST NAME REQUIRED)")
+    blHdr:SetTextColor(C.crimson[1], C.crimson[2], C.crimson[3])
+    p.blHdr = blHdr
+
+    local blSub = blCard:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    blSub:SetPoint("TOPLEFT", 10, -25)
+    blSub:SetPoint("TOPRIGHT", -10, -25)
+    blSub:SetJustifyH("LEFT")
+    blSub:SetTextColor(C.muted[1], C.muted[2], C.muted[3])
+    blSub:SetText("Blocks 1v1/Group invites, Drop-In rolls & Side Bets.")
+
+    local blInput = CreateInput(blCard, 186, 24, false)
+    blInput:SetPoint("TOPLEFT", 10, -44)
+    p.blInput = blInput
+
+    local blTgt = CreateButton(blCard, 58, 24, NS.L.BTN_TARGET)
+    blTgt:SetPoint("LEFT", blInput, "RIGHT", 4, 0)
+    blTgt:SetScript("OnClick", function()
+        if NS.SafeUnitIsPlayer("target") then
+            local tDisp = NS.GetUnitFullNames("target")
+            if tDisp then blInput:SetText(tDisp) end
+        else
+            NS.Engine:SetNotice("Target a player to fill their First and Last name.", "WARN")
+        end
+    end)
+
+    local blAdd = CreateButton(blCard, 62, 24, "+ Block", { 0.34, 0.12, 0.14, 0.96 }, C.crimson)
+    blAdd:SetPoint("LEFT", blTgt, "RIGHT", 4, 0)
+    blAdd:SetScript("OnClick", function()
+        blInput:ClearFocus()
+        local ok, res = NS.AddToBlacklist(blInput:GetText())
+        if ok then
+            blInput:SetText("")
+            NS.Engine:SetNotice("Blacklisted " .. res .. ".", "OK")
+        else
+            NS.Engine:SetNotice(res, "ERR")
+        end
+    end)
+
+    p.blRows = {}
+    for i = 1, 8 do
+        local row = CreateFrame("Frame", nil, blCard)
+        row:SetPoint("TOPLEFT", 10, -78 - (i - 1) * 28)
+        row:SetPoint("TOPRIGHT", -10, -78 - (i - 1) * 28)
+        row:SetHeight(24)
+
+        row.nameText = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        row.nameText:SetPoint("LEFT", 2, 0)
+        row.nameText:SetPoint("RIGHT", -68, 0)
+        row.nameText:SetJustifyH("LEFT")
+
+        row.remBtn = CreateButton(row, 62, 20, "Remove", C.card, C.border)
+        row.remBtn:SetPoint("RIGHT", 0, 0)
+        row.remBtn.text:SetFontObject("GameFontHighlightSmall")
+        row.remBtn:Hide()
+
+        p.blRows[i] = row
+    end
+
     self.settingsPanel = p
 end
 
@@ -1050,17 +1544,58 @@ function UI:RefreshSettings()
     local p = self.settingsPanel
     local sub = (NS.Engine and NS.Engine.state and NS.Engine.state.settingsSubTab) or "OPTIONS"
 
+    local blList = NS.GetBlacklistList and NS.GetBlacklistList() or {}
+    local blLabel = #blList > 0 and ("Blacklist (" .. #blList .. ")") or "Blacklist"
+
     SetToggleStyle(p.subTabs.OPTIONS, sub == "OPTIONS", "Options")
+    SetToggleStyle(p.subTabs.BLACKLIST, sub == "BLACKLIST", blLabel)
     SetToggleStyle(p.subTabs.ABOUT, sub == "ABOUT", "About")
 
+    p.optCard:Hide()
+    p.blCard:Hide()
+    p.aboutWrap:Hide()
+
     if sub == "ABOUT" then
-        p.optCard:Hide()
         p.aboutWrap:Show()
+    elseif sub == "BLACKLIST" then
+        for i = 1, 8 do
+            local row = p.blRows[i]
+            local name = blList[i]
+            if name then
+                row.nameText:SetText("|cFFF87171" .. name .. "|r")
+                row.remBtn:SetScript("OnClick", function()
+                    NS.RemoveFromBlacklist(name)
+                    NS.Engine:SetNotice("Removed " .. name .. " from Blacklist.", "INFO")
+                end)
+                row.remBtn:Show()
+                row:Show()
+            elseif i == 1 then
+                row.nameText:SetText("|cFF64748BNo players blacklisted. Enter First + Last name above.|r")
+                row.remBtn:Hide()
+                row:Show()
+            else
+                row:Hide()
+            end
+        end
+        p.blCard:Show()
     else
         for k, cb in pairs(p.checks) do
             cb:SetChecked(NS.db and NS.db[k] and true or false)
         end
-        p.aboutWrap:Hide()
+        if p.groupLockBtn then
+            local lockedBy = NS.Engine and NS.Engine.state and NS.Engine.state.groupLockedBy
+            if lockedBy then
+                p.groupLockBtn.text:SetText("Unlock Group DR (Locked by " .. tostring(lockedBy) .. ")")
+                p.groupLockBtn:SetBackdropColor(0.12, 0.44, 0.32, 0.95)
+                p.groupLockBtn:SetBackdropBorderColor(C.emerald[1], C.emerald[2], C.emerald[3], 1)
+                p.groupLockBtn.borderNormal = C.emerald
+            else
+                p.groupLockBtn.text:SetText("Lock Group DR for Party/Raid (Leader / Assist)")
+                p.groupLockBtn:SetBackdropColor(0.30, 0.12, 0.14, 0.95)
+                p.groupLockBtn:SetBackdropBorderColor(C.crimson[1], C.crimson[2], C.crimson[3], 1)
+                p.groupLockBtn.borderNormal = C.crimson
+            end
+        end
         p.optCard:Show()
     end
 end
@@ -1223,6 +1758,24 @@ function UI:ShowGroupJoinToast(host, wager, cap, mode, channel)
     t:Show()
 end
 
+function UI:ShowSideBetToast(bet)
+    if not bet then return end
+    if not self.inviteToast then self:ShowInviteToast(bet.maker, bet.wager, 1000, false) end
+    local t = self.inviteToast
+    local wDisp = (bet.wagerItem and bet.wagerItem ~= "") and bet.wagerItem or NS.FormatGold(bet.wager)
+    local scopeTxt = (bet.scope == "BO3_ALL" and " (Bo3 Full)") or (bet.scope == "BO3_ROUND" and " (Bo3 Each Rd)") or ""
+    t.title:SetText("|cFFFFD100Open Death Roll Side Bet!|r" .. (scopeTxt ~= "" and (" |cFF38BDF8" .. scopeTxt .. "|r") or ""))
+    t.desc:SetText(string.format("%s bets |cFFFFD100%s|r on %s to WIN%s", bet.maker, wDisp, bet.backing, scopeTxt))
+    t.acceptBtn.text:SetText("Take Side Bet")
+    t.acceptBtn:SetScript("OnClick", function()
+        t:Hide()
+        NS.Engine:TakeSideBet(bet.id)
+    end)
+    t.declineBtn.text:SetText("Dismiss")
+    t.declineBtn:SetScript("OnClick", function() t:Hide() end)
+    t:Show()
+end
+
 --------------------------------------------------------------------------------
 -- Minimap Toggle Button (Original 128x128 TGA Icon)
 --------------------------------------------------------------------------------
@@ -1352,6 +1905,10 @@ function UI:RefreshAll()
     if self.main.tabs.LEDGER then
         self.main.tabs.LEDGER.text:SetText(openDebts > 0 and (NS.L.TAB_LEDGER .. " |cFFF5C451(" .. openDebts .. ")|r") or NS.L.TAB_LEDGER)
     end
+    local sbCount = s.sideBets and #s.sideBets or 0
+    if self.main.tabs.SIDEBETS then
+        self.main.tabs.SIDEBETS.text:SetText(sbCount > 0 and ("Side |cFFF5C451(" .. sbCount .. ")|r") or NS.L.TAB_SIDEBETS)
+    end
 
     for id, tb in pairs(self.main.tabs) do
         if id == s.tab then
@@ -1377,14 +1934,21 @@ function UI:RefreshAll()
         self.main.content:SetPoint("TOPLEFT", 12, -70)
     end
 
+    self:RefreshSideBetDock()
+
     self.duelSetupPanel:Hide()
     self.groupSetupPanel:Hide()
+    if self.sideBetsPanel then self.sideBetsPanel:Hide() end
     self.livePanel:Hide()
     self.payoutPanel:Hide()
     self.ledgerPanel:Hide()
     self.settingsPanel:Hide()
 
-    if s.tab == "LEDGER" then
+    if s.tab == "SIDEBETS" then
+        self:RefreshSideBets()
+        if self.sideBetsPanel then self.sideBetsPanel:Show() end
+        return
+    elseif s.tab == "LEDGER" then
         self:RefreshLedger()
         self.ledgerPanel:Show()
         return
@@ -1423,6 +1987,15 @@ function UI:RefreshAll()
             else
                 p.oppHint:SetText("Leave blank for Drop-In Mode (first /roll locks in)")
                 p.startBtn.text:SetText("START DROP-IN LISTENING")
+            end
+            if s.phase == "WAITING_ACCEPT" then
+                p.startBtn:Disable()
+                p.hostBtn:Hide()
+                if p.cancelWaitBtn then p.cancelWaitBtn:Show() end
+            else
+                p.startBtn:Enable()
+                p.hostBtn:Show()
+                if p.cancelWaitBtn then p.cancelWaitBtn:Hide() end
             end
             p:Show()
         else

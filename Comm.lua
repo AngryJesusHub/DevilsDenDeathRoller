@@ -177,6 +177,37 @@ function Comm:DispatchMessage(msgType, fields, offset, channel, safeSender, repl
 
     elseif msgType == "GRP_LEAVE" then
         Engine:OnRemoteGroupLeave(safeSender)
+
+    elseif msgType == "GRP_LOCK" then
+        Engine:OnRemoteGroupLock(safeSender, true)
+
+    elseif msgType == "GRP_UNLOCK" then
+        Engine:OnRemoteGroupLock(safeSender, false)
+
+    elseif msgType == "SB_POST" then
+        local betId = f(2)
+        local backing = f(3)
+        local wager = math.max(0, tonumber(f(4)) or 0)
+        local wagerItem = f(5)
+        if wagerItem == "" then wagerItem = nil end
+        local scope = f(6)
+        if scope ~= "BO3_ALL" and scope ~= "BO3_ROUND" then scope = "SINGLE" end
+        if betId and backing and backing ~= "" then
+            Engine:OnRemoteSideBetPost(betId, safeSender, backing, wager, wagerItem, channel, scope)
+        end
+
+    elseif msgType == "SB_TAKE" then
+        local betId = f(2)
+        local taker = f(3) or safeSender
+        if betId then
+            Engine:OnRemoteSideBetTake(betId, taker)
+        end
+
+    elseif msgType == "SB_CANCEL" then
+        local betId = f(2)
+        if betId then
+            Engine:OnRemoteSideBetCancel(betId, safeSender)
+        end
     end
 end
 

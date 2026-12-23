@@ -47,6 +47,14 @@ Engine.state = {
     turnStartTime = 0,
     notice = nil,
     noticeColor = nil,
+    -- Side Bets (1-to-1 matched spectator/player bets)
+    sideBets = {},               -- { { id, maker, backing, wager, wagerItem, scope, roundNum, backedWins, oppWins, status="OPEN"|"LOCKED"|"SETTLED", taker, winner, loser, settledLabel, channel, createdAt } }
+    sideBetBacking = nil,
+    sideBetWager = 5,
+    sideBetItem = nil,
+    sideBetScope = "SINGLE",     -- "SINGLE" | "BO3_ALL" | "BO3_ROUND"
+    groupLockedBy = nil,         -- set when Party/Raid Leader or Assist broadcasts GRP_LOCK
+    observedRolls = {},          -- recent system rolls for spectator auto-settlement
 }
 
 --------------------------------------------------------------------------------
@@ -268,8 +276,75 @@ end
 --------------------------------------------------------------------------------
 -- 1v1 Duel Flow (Auto-Detecting Synced vs. Solo Host Mode + Best of 3)
 --------------------------------------------------------------------------------
-function Engine:StartDuelChallenge(forceHostMode)
+function Engine:CanUseDRInGroup()
     local s = self.state
+    if not NS.IsInAnyGroup() then
+        s.groupLockedBy = nil
+        return true, nil
+    end
+    if s.groupLockedBy and not NS.IsPlayerGroupLeaderOrAssist() then
+        return false, "Death Roll is locked by " .. tostring(s.groupLockedBy) .. " (Leader/Assist only)."
+    end
+    if NS.db and NS.db.leaderAssistOnly and not NS.IsPlayerGroupLeaderOrAssist() then
+        return false, "Group DR is restricted to Party/Raid Leader or Assist."
+    end
+    return true, nil
+end
+
+function Engine:ToggleGroupLock()
+    local s = self.state
+    if not NS.IsInAnyGroup() then
+        self:SetNotice("Join a Party or Raid to lock/unlock group Death Roll.", "WARN")
+        return
+    end
+    if not NS.IsPlayerGroupLeaderOrAssist() then
+        self:SetNotice("Only the Party Leader, Raid Leader, or Raid Assist can lock group DR.", "ERR")
+        return
+    end
+    local ch = NS.GetBestGroupChannel()
+    local me = NS.GetPlayerName()
+    if s.groupLockedBy then
+        s.groupLockedBy = nil
+        if ch then
+            NS.Comm:SendGroup(ch, "GRP_UNLOCK")
+            NS.SafeSendChat("[DeathRoll] Group Death Roll is now UNLOCKED by " .. me .. ".", ch)
+        end
+        self:SetNotice("Group Death Roll UNLOCKED.", "OK")
+    else
+        s.groupLockedBy = me
+        if ch then
+            NS.Comm:SendGroup(ch, "GRP_LOCK")
+            NS.SafeSendChat("[DeathRoll] Group Death Roll is now LOCKED by " .. me .. " (Leader/Assist only).", ch)
+        end
+        self:SetNotice("Group Death Roll LOCKED (Leader/Assist only).", "WARN")
+    end
+    if NS.UI and NS.UI.RefreshAll then NS.UI:RefreshAll() end
+end
+
+function Engine:OnRemoteGroupLock(sender, isLocked)
+    if not NS.IsSenderGroupLeaderOrAssist(sender) then return end
+    self.state.groupLockedBy = isLocked and sender or nil
+    if isLocked then
+        NS.Print("Group Death Roll LOCKED by " .. tostring(sender) .. " (Leader/Assist only).")
+        self:SetNotice("Death Roll locked by " .. tostring(sender) .. " (Leader/Assist only).", "WARN")
+    else
+        NS.Print("Group Death Roll UNLOCKED by " .. tostring(sender) .. ".")
+        self:SetNotice("Death Roll unlocked by " .. tostring(sender) .. ".", "OK")
+    end
+    if NS.UI and NS.UI.RefreshAll then NS.UI:RefreshAll() end
+end
+
+function Engine:StartDuelChallenge(forceHostMode)
+    local okGrp, grpErr = self:CanUseDRInGroup()
+    if not okGrp then
+        self:SetNotice(grpErr, "ERR")
+        return
+    end
+    local s = self.state
+    if s.opponent and s.opponent ~= "" and NS.IsBlacklisted(s.opponent) then
+        self:SetNotice("Cannot challenge " .. s.opponent .. " — they are on your Blacklist.", "ERR")
+        return
+    end
     local me = NS.GetPlayerName()
     s.tab = "DUEL"
     s.currentCap = s.startCap
@@ -411,7 +486,23 @@ function Engine:OnChallengeDeclined(opponent)
     end
 end
 
+function Engine:CancelPendingChallenge()
+    local s = self.state
+    local target = s.opponentWhisper or s.opponent
+    if NS.Comm then
+        NS.Comm:CancelPendingChallenge()
+        if target and target ~= "" then
+            NS.Comm:SendDirect(target, "CANCEL")
+        end
+    end
+    self:ResetToSetup(true)
+    self:SetNotice("Challenge cancelled.", "WARN")
+end
+
 function Engine:OnRemoteCancel(sender)
+    if NS.UI and NS.UI.inviteToast and NS.UI.inviteToast:IsShown() then
+        NS.UI.inviteToast:Hide()
+    end
     if self.state.phase ~= "SETUP" and NS.SamePlayer(sender, self.state.opponent) then
         self:ResetToSetup(true)
         self:SetNotice(sender .. " cancelled the match.", "WARN")
@@ -419,6 +510,19 @@ function Engine:OnRemoteCancel(sender)
 end
 
 function Engine:OnIncomingInvite(challenger, wager, cap, first, bestOf3, replyTarget, wagerItem)
+    if NS.IsBlacklisted(challenger) then
+        if NS.LogDebug then NS.LogDebug("BLACKLIST", "Blocked 1v1 invite from " .. tostring(challenger)) end
+        NS.SendBlacklistShame(challenger, replyTarget)
+        return
+    end
+    if NS.IsBlockingAllInvites() then
+        if NS.LogDebug then NS.LogDebug("BLOCKALL", "Blocked 1v1 invite from " .. tostring(challenger)) end
+        NS.SendBlockAllShame(challenger, replyTarget)
+        return
+    end
+    if not self:CanUseDRInGroup() then
+        return
+    end
     self.lastAddonInviteSender = challenger
     self.lastAddonInviteTime = GetTime()
     if NS.UI and NS.UI.ShowInviteToast then
@@ -540,6 +644,11 @@ end
 function Engine:AddToRoster(name, classFile)
     local clean = NS.StripRealm(name)
     if not clean then return false end
+    if NS.IsBlacklisted(clean) then
+        if NS.LogDebug then NS.LogDebug("BLACKLIST", "Blocked group roster join from " .. clean) end
+        NS.SendBlacklistShame(clean, NS.SafeString(name))
+        return false
+    end
     for _, p in ipairs(self.state.roster) do
         if NS.SamePlayer(p.name, clean) then return false end
     end
@@ -566,6 +675,11 @@ function Engine:RemoveFromRoster(name)
 end
 
 function Engine:OpenGroupLobby()
+    local okGrp, grpErr = self:CanUseDRInGroup()
+    if not okGrp then
+        self:SetNotice(grpErr, "ERR")
+        return
+    end
     self:CancelLobbyTimer()
     local s = self.state
     s.tab = "GROUP"
@@ -632,6 +746,11 @@ function Engine:OpenGroupLobby()
 end
 
 function Engine:StartGroupMatch()
+    local okGrp, grpErr = self:CanUseDRInGroup()
+    if not okGrp then
+        self:SetNotice(grpErr, "ERR")
+        return
+    end
     self:CancelLobbyTimer()
     local s = self.state
     if #s.roster < 2 then
@@ -838,6 +957,17 @@ function Engine:SkipAFKPlayer()
 end
 
 function Engine:OnRemoteGroupOpen(host, wager, cap, mode, channel)
+    if NS.IsBlacklisted(host) then
+        if NS.LogDebug then NS.LogDebug("BLACKLIST", "Blocked group invite from " .. tostring(host)) end
+        return
+    end
+    if NS.IsBlockingAllInvites() then
+        if NS.LogDebug then NS.LogDebug("BLOCKALL", "Blocked group invite from " .. tostring(host)) end
+        return
+    end
+    if not self:CanUseDRInGroup() then
+        return
+    end
     if self.state.phase == "LIVE" then return end
     if NS.UI and NS.UI.ShowGroupJoinToast then
         NS.UI:ShowGroupJoinToast(host, wager, cap, mode, channel)
@@ -860,6 +990,11 @@ end
 -- Rolling & System Chat Parsing (Single Source of Truth)
 --------------------------------------------------------------------------------
 function Engine:DoMyRoll()
+    local okGrp, grpErr = self:CanUseDRInGroup()
+    if not okGrp then
+        self:SetNotice(grpErr, "ERR")
+        return
+    end
     local s = self.state
     if s.phase ~= "LIVE" then return end
     if s.rollPendingUntil and GetTime() < s.rollPendingUntil then return end
@@ -895,8 +1030,51 @@ function Engine:DoMyRoll()
     end)
 end
 
+function Engine:ObserveSystemRoll(roller, roll, minR, maxR)
+    if minR ~= 1 or maxR < 2 then return end
+    local s = self.state
+    local now = GetTime()
+    s.observedRolls = s.observedRolls or {}
+    for i = #s.observedRolls, 1, -1 do
+        if (now - (s.observedRolls[i].time or 0)) > 120 then
+            table.remove(s.observedRolls, i)
+        end
+    end
+
+    if roll == 1 then
+        local winner = nil
+        for i = #s.observedRolls, 1, -1 do
+            local prev = s.observedRolls[i]
+            if prev.roll == maxR and not NS.SamePlayer(prev.player, roller) then
+                winner = prev.player
+                break
+            end
+        end
+        -- Skip auto-resolving in ObserveSystemRoll when this roll belongs to our own active LIVE duel or group table
+        -- (HandleSystemRoll / FinishDuel / FinishGroup* handle those accurately, including Best of 3 rounds)
+        local isOurLiveRoll = false
+        if s.phase == "LIVE" then
+            local activeMode = s.activeMode or s.tab
+            if activeMode == "DUEL" then
+                local me = NS.GetPlayerName()
+                if NS.SamePlayer(roller, me) or (s.opponent and NS.SamePlayer(roller, s.opponent)) then
+                    isOurLiveRoll = true
+                end
+            elseif activeMode == "GROUP" then
+                isOurLiveRoll = true
+            end
+        end
+        if not isOurLiveRoll and (winner or #s.sideBets > 0) then
+            self:ResolveSideBetsForOutcome(winner, roller, false, nil)
+        end
+    else
+        table.insert(s.observedRolls, { player = roller, roll = roll, cap = maxR, time = now })
+    end
+end
+
 function Engine:HandleSystemRoll(roller, roll, minR, maxR)
     local s = self.state
+    self:ObserveSystemRoll(roller, roll, minR, maxR)
     if s.phase ~= "LIVE" then return end
     if minR ~= 1 then return end
 
@@ -928,6 +1106,11 @@ function Engine:HandleSystemRoll(roller, roll, minR, maxR)
             end
             return
         else
+            if NS.IsBlacklisted(roller) then
+                if NS.LogDebug then NS.LogDebug("BLACKLIST", "Ignored Drop-In roll from " .. tostring(roller)) end
+                NS.SendBlacklistShame(roller)
+                return
+            end
             self:SetOpponent(roller)
             s.dropInListening = false
             s.currentTurn = roller
@@ -988,6 +1171,7 @@ function Engine:HandleSystemRoll(roller, roll, minR, maxR)
                             NS.SafeSendChat(scoreMsg, "WHISPER", s.opponentWhisper or s.opponent)
                         end
                     end
+                    self:ResolveSideBetsForOutcome(roundWinner, roller, false, string.format("%d-%d", s.bo3MyWins, s.bo3OppWins))
                     if NS.UI and NS.UI.RefreshAll then NS.UI:RefreshAll() end
                     return
                 end
@@ -1143,6 +1327,13 @@ function Engine:FinishDuel(winner, loser)
         end
     end
 
+    local bo3ScoreStr = nil
+    if s.bestOf3 then
+        local wScore = iWon and (s.bo3MyWins or 2) or (s.bo3OppWins or 2)
+        local lScore = iWon and (s.bo3OppWins or 0) or (s.bo3MyWins or 0)
+        bo3ScoreStr = string.format("%d-%d", wScore, lScore)
+    end
+    self:ResolveSideBetsForOutcome(winner, loser, true, bo3ScoreStr)
     if NS.UI and NS.UI.RefreshAll then NS.UI:RefreshAll() end
     if NS.Trade and NS.Trade.UpdateHUD then NS.Trade:UpdateHUD() end
 end
@@ -1198,6 +1389,7 @@ function Engine:FinishGroupLastStanding(winner)
             winner, NS.FormatGold(gw), NS.FormatGold(pot)
         ), ch)
     end
+    self:ResolveSideBetsForOutcome(winner, nil, true, nil)
     if NS.UI and NS.UI.RefreshAll then NS.UI:RefreshAll() end
 end
 
@@ -1249,7 +1441,408 @@ function Engine:FinishGroupLoserPaysAll(loser)
             loser, NS.FormatGold(gw), NS.FormatGold(total)
         ), ch)
     end
+    self:ResolveSideBetsForOutcome(nil, loser, true, nil)
     if NS.UI and NS.UI.RefreshAll then NS.UI:RefreshAll() end
+end
+
+--------------------------------------------------------------------------------
+-- Side Bets (1-to-1 Matched Spectator & Player Bets)
+--------------------------------------------------------------------------------
+function Engine:SetSideBetWager(amount)
+    local raw = tostring(amount or ""):match("^%s*(.-)%s*$")
+    local numStr = raw:match("^(%d+)[gG]?$")
+    if raw ~= "" and not numStr then
+        self.state.sideBetWager = 0
+        self.state.sideBetItem = raw
+    else
+        local n = math.floor(tonumber(numStr) or 0)
+        if n < 0 then n = 0 end
+        self.state.sideBetItem = nil
+        self.state.sideBetWager = n
+    end
+    if NS.UI and NS.UI.RefreshAll then NS.UI:RefreshAll() end
+end
+
+function Engine:SetSideBetScope(scope)
+    if scope ~= "BO3_ALL" and scope ~= "BO3_ROUND" then
+        scope = "SINGLE"
+    end
+    self.state.sideBetScope = scope
+    if NS.UI and NS.UI.RefreshAll then NS.UI:RefreshAll() end
+end
+
+function Engine:GetSideBetScopeShort(scope, bet)
+    if scope == "BO3_ALL" then
+        if bet and ((bet.backedWins or 0) > 0 or (bet.oppWins or 0) > 0) then
+            return string.format("Bo3 %d-%d", bet.backedWins or 0, bet.oppWins or 0)
+        end
+        return "Bo3 Full"
+    elseif scope == "BO3_ROUND" then
+        local rd = (bet and bet.roundNum) or 1
+        if bet and bet.status == "LOCKED" then
+            return string.format("Bo3 Rd %d", rd)
+        end
+        return "Bo3/Rd"
+    end
+    return "1 Rd"
+end
+
+function Engine:FindSideBet(betId)
+    for idx, b in ipairs(self.state.sideBets) do
+        if b.id == betId then return b, idx end
+    end
+    return nil, nil
+end
+
+function Engine:PostSideBet(backingInput, wagerInput, scopeInput)
+    local okGrp, grpErr = self:CanUseDRInGroup()
+    if not okGrp then
+        self:SetNotice(grpErr, "ERR")
+        return
+    end
+    local s = self.state
+    local backing = NS.ResolvePlayerName(backingInput or s.sideBetBacking)
+    if not backing or backing == "" then
+        self:SetNotice("Enter or target a player to back for your Side Bet.", "WARN")
+        return
+    end
+    if wagerInput ~= nil then
+        self:SetSideBetWager(wagerInput)
+    end
+    local wager = tonumber(s.sideBetWager) or 0
+    local wagerItem = s.sideBetItem
+    if wager == 0 and (not wagerItem or wagerItem == "") then
+        self:SetNotice("Enter a gold amount or Item for your Side Bet.", "WARN")
+        return
+    end
+
+    local scope = scopeInput or s.sideBetScope or "SINGLE"
+    if scope ~= "BO3_ALL" and scope ~= "BO3_ROUND" then scope = "SINGLE" end
+
+    local ch = NS.GetBestGroupChannel()
+    local me = NS.GetPlayerName()
+    local betId = tostring(time()) .. "_" .. tostring(math.random(1000, 9999))
+    local bet = {
+        id = betId,
+        maker = me,
+        backing = backing,
+        wager = wager,
+        wagerItem = wagerItem,
+        scope = scope,
+        roundNum = 1,
+        backedWins = 0,
+        oppWins = 0,
+        status = "OPEN",
+        taker = nil,
+        winner = nil,
+        loser = nil,
+        settledLabel = nil,
+        channel = ch,
+        createdAt = GetTime(),
+    }
+    table.insert(s.sideBets, 1, bet)
+    while #s.sideBets > 12 do
+        table.remove(s.sideBets)
+    end
+
+    local wDisp = (wagerItem and wagerItem ~= "") and wagerItem or NS.FormatGold(wager)
+    if ch then
+        NS.Comm:SendGroup(ch, "SB_POST", betId, backing, tostring(wager), tostring(wagerItem or ""), scope)
+        local chatMsg
+        if scope == "BO3_ALL" then
+            chatMsg = string.format('[DeathRoll Side Bet (Bo3 Full)] %s bets %s on %s to WIN the Best of 3 — type "take" in chat to match!', me, wDisp, backing)
+        elseif scope == "BO3_ROUND" then
+            chatMsg = string.format('[DeathRoll Side Bet (Bo3 Each Round)] %s bets %s/rd on %s EVERY ROUND — type "take" in chat to match!', me, wDisp, backing)
+        else
+            chatMsg = string.format('[DeathRoll Side Bet] %s bets %s on %s to WIN — type "take" in chat to match!', me, wDisp, backing)
+        end
+        NS.SafeSendChat(chatMsg, ch)
+        self:SetNotice("Side Bet posted (" .. wDisp .. " on " .. backing .. " — " .. self:GetSideBetScopeShort(scope) .. ")!", "OK")
+    else
+        self:SetNotice("Local Side Bet added (join Party/Raid/Guild to broadcast).", "INFO")
+    end
+    if NS.LogDebug then NS.LogDebug("SIDEBET", "Posted " .. wDisp .. " on " .. backing .. " scope=" .. scope) end
+    if NS.UI and NS.UI.RefreshAll then NS.UI:RefreshAll() end
+end
+
+function Engine:OnRemoteSideBetPost(betId, maker, backing, wager, wagerItem, channel, scope)
+    if NS.IsBlacklisted(maker) then
+        if NS.LogDebug then NS.LogDebug("BLACKLIST", "Blocked Side Bet from " .. tostring(maker)) end
+        return
+    end
+    if self:FindSideBet(betId) then return end
+    if scope ~= "BO3_ALL" and scope ~= "BO3_ROUND" then scope = "SINGLE" end
+    local bet = {
+        id = betId,
+        maker = maker,
+        backing = backing,
+        wager = wager or 0,
+        wagerItem = wagerItem,
+        scope = scope,
+        roundNum = 1,
+        backedWins = 0,
+        oppWins = 0,
+        status = "OPEN",
+        taker = nil,
+        winner = nil,
+        loser = nil,
+        settledLabel = nil,
+        channel = channel or NS.GetBestGroupChannel(),
+        createdAt = GetTime(),
+    }
+    table.insert(self.state.sideBets, 1, bet)
+    while #self.state.sideBets > 12 do
+        table.remove(self.state.sideBets)
+    end
+    if NS.LogDebug then NS.LogDebug("SIDEBET", "Received open bet from " .. tostring(maker) .. " on " .. tostring(backing) .. " scope=" .. scope) end
+    if self.state.phase ~= "LIVE" and not NS.IsBlockingAllInvites() and NS.UI and NS.UI.ShowSideBetToast then
+        NS.UI:ShowSideBetToast(bet)
+    end
+    if NS.UI and NS.UI.RefreshAll then NS.UI:RefreshAll() end
+end
+
+function Engine:TakeSideBet(betId)
+    local okGrp, grpErr = self:CanUseDRInGroup()
+    if not okGrp then
+        self:SetNotice(grpErr, "ERR")
+        return
+    end
+    local bet = self:FindSideBet(betId)
+    if not bet or bet.status ~= "OPEN" then return end
+    if NS.IsBlacklisted(bet.maker) then
+        self:SetNotice("Cannot match Side Bet — " .. bet.maker .. " is on your Blacklist.", "ERR")
+        return
+    end
+    local me = NS.GetPlayerName()
+    if NS.SamePlayer(bet.maker, me) then
+        self:SetNotice("You cannot take your own Side Bet.", "WARN")
+        return
+    end
+    bet.status = "LOCKED"
+    bet.taker = me
+    local ch = bet.channel or NS.GetBestGroupChannel()
+    local wDisp = (bet.wagerItem and bet.wagerItem ~= "") and bet.wagerItem or NS.FormatGold(bet.wager)
+    local scopeTag = (bet.scope == "BO3_ALL" and " (Bo3 Full)") or (bet.scope == "BO3_ROUND" and " (Bo3 Each Rd)") or ""
+    if ch then
+        NS.Comm:SendGroup(ch, "SB_TAKE", bet.id, me)
+        NS.SafeSendChat(string.format(
+            "[DeathRoll Side Bet] LOCKED%s! %s (backing %s) vs %s for %s!",
+            scopeTag, bet.maker, bet.backing, me, wDisp
+        ), ch)
+    end
+    self:SetNotice("Matched " .. bet.maker .. "'s " .. wDisp .. " Side Bet" .. scopeTag .. " (against " .. bet.backing .. ")!", "OK")
+    if NS.LogDebug then NS.LogDebug("SIDEBET", "Took bet " .. tostring(bet.id) .. " vs " .. tostring(bet.maker)) end
+    if NS.UI and NS.UI.RefreshAll then NS.UI:RefreshAll() end
+end
+
+function Engine:OnRemoteSideBetTake(betId, taker)
+    if NS.IsBlacklisted(taker) then return end
+    local bet = self:FindSideBet(betId)
+    if not bet or bet.status ~= "OPEN" then return end
+    if NS.SamePlayer(bet.maker, taker) then return end
+    bet.status = "LOCKED"
+    bet.taker = taker
+    if NS.SamePlayer(bet.maker, NS.GetPlayerName()) then
+        local wDisp = (bet.wagerItem and bet.wagerItem ~= "") and bet.wagerItem or NS.FormatGold(bet.wager)
+        NS.Print(string.format("%s matched your %s Side Bet on %s!", taker, wDisp, bet.backing))
+        NS.PlaySoundSafe(SOUNDKIT and SOUNDKIT.TELL_MESSAGE)
+    end
+    if NS.UI and NS.UI.RefreshAll then NS.UI:RefreshAll() end
+end
+
+function Engine:CancelSideBet(betId)
+    local bet, idx = self:FindSideBet(betId)
+    if not bet then return end
+    local ch = bet.channel or NS.GetBestGroupChannel()
+    table.remove(self.state.sideBets, idx)
+    if ch and bet.status == "OPEN" then
+        NS.Comm:SendGroup(ch, "SB_CANCEL", betId)
+    end
+    if NS.UI and NS.UI.RefreshAll then NS.UI:RefreshAll() end
+end
+
+function Engine:DismissSideBet(betId)
+    local bet, idx = self:FindSideBet(betId)
+    if not bet then return end
+    table.remove(self.state.sideBets, idx)
+    if NS.UI and NS.UI.RefreshAll then NS.UI:RefreshAll() end
+end
+
+function Engine:ClearSettledSideBets()
+    local s = self.state
+    for i = #s.sideBets, 1, -1 do
+        if s.sideBets[i].status == "SETTLED" then
+            table.remove(s.sideBets, i)
+        end
+    end
+    if NS.UI and NS.UI.RefreshAll then NS.UI:RefreshAll() end
+end
+
+function Engine:OnRemoteSideBetCancel(betId, sender)
+    local bet, idx = self:FindSideBet(betId)
+    if not bet or bet.status ~= "OPEN" then return end
+    if NS.SamePlayer(bet.maker, sender) then
+        table.remove(self.state.sideBets, idx)
+        if NS.UI and NS.UI.RefreshAll then NS.UI:RefreshAll() end
+    end
+end
+
+function Engine:SettleSideBet(betId, backingWon, opts)
+    local bet, idx = self:FindSideBet(betId)
+    if not bet or bet.status ~= "LOCKED" or not bet.taker then return end
+    opts = opts or {}
+
+    local me = NS.GetPlayerName()
+    local sbWinner = backingWon and bet.maker or bet.taker
+    local sbLoser = backingWon and bet.taker or bet.maker
+    local wDisp = (bet.wagerItem and bet.wagerItem ~= "") and bet.wagerItem or NS.FormatGold(bet.wager)
+    local roundLabel = opts.roundLabel
+    local tagStr = (roundLabel and roundLabel ~= "") and (" (" .. roundLabel .. ")") or ""
+
+    if opts.keepRecurring then
+        -- Keep the locked bet active for the next round of Best of 3, and insert a visible SETTLED payout card for this round
+        bet.roundNum = (bet.roundNum or 1) + 1
+        local paidCard = {
+            id = bet.id .. "_r" .. tostring(bet.roundNum - 1) .. "_" .. tostring(math.random(10, 99)),
+            maker = bet.maker,
+            taker = bet.taker,
+            backing = bet.backing,
+            wager = bet.wager,
+            wagerItem = bet.wagerItem,
+            scope = bet.scope,
+            roundNum = bet.roundNum - 1,
+            status = "SETTLED",
+            winner = sbWinner,
+            loser = sbLoser,
+            settledLabel = roundLabel,
+            channel = bet.channel,
+            createdAt = GetTime(),
+        }
+        table.insert(self.state.sideBets, idx + 1, paidCard)
+        while #self.state.sideBets > 12 do
+            table.remove(self.state.sideBets)
+        end
+    else
+        -- Keep the settled bet visible so players clearly see who collects from who until dismissed
+        bet.status = "SETTLED"
+        bet.winner = sbWinner
+        bet.loser = sbLoser
+        bet.settledLabel = roundLabel
+        bet.settledAt = GetTime()
+    end
+
+    local iAmMaker = NS.SamePlayer(bet.maker, me)
+    local iAmTaker = NS.SamePlayer(bet.taker, me)
+    if iAmMaker or iAmTaker then
+        local iWon = NS.SamePlayer(sbWinner, me)
+        local other = iAmMaker and bet.taker or bet.maker
+        local modeLabel = (bet.wagerItem and ("Side Bet (" .. bet.wagerItem .. ")")) or ("Side Bet" .. tagStr)
+        NS.RecordMatch({
+            opponent = other,
+            wager = bet.wager,
+            wagerItem = bet.wagerItem,
+            cap = 1000,
+            won = iWon,
+            mode = modeLabel,
+            paid = (bet.wager == 0),
+            rolls = 0,
+        })
+        if iWon then
+            NS.Print(string.format("Side Bet WON%s! YOU collect %s from %s (backed %s). Added to Net Debts.", tagStr, wDisp, other, bet.backing))
+            NS.PlaySoundSafe(SOUNDKIT and SOUNDKIT.LEVELUP)
+        else
+            NS.Print(string.format("Side Bet LOST%s! %s collects %s from YOU (backed %s). Added to Net Debts.", tagStr, other, wDisp, bet.backing))
+            NS.PlaySoundSafe(SOUNDKIT and SOUNDKIT.IG_QUEST_FAILED)
+        end
+    else
+        NS.Print(string.format("Side Bet%s: %s collects %s from %s (backed %s).", tagStr, sbWinner, wDisp, sbLoser, bet.backing))
+    end
+
+    self:SetNotice(string.format("Side Bet%s: %s collects %s from %s!", tagStr, sbWinner, wDisp, sbLoser), "OK")
+
+    if iAmMaker then
+        local ch = bet.channel or NS.GetBestGroupChannel()
+        if ch then
+            NS.SafeSendChat(string.format(
+                "[DeathRoll Side Bet%s] %s collects %s from %s! (backed %s)",
+                tagStr, sbWinner, wDisp, sbLoser, bet.backing
+            ), ch)
+        end
+    end
+
+    if NS.LogDebug then NS.LogDebug("SIDEBET", string.format("Settled%s: %s collects %s from %s", tagStr, tostring(sbWinner), wDisp, tostring(sbLoser))) end
+    if NS.Trade and NS.Trade.UpdateHUD then NS.Trade:UpdateHUD() end
+    if NS.UI and NS.UI.RefreshAll then NS.UI:RefreshAll() end
+end
+
+function Engine:ManualSettleSideBet(betId, backingWon)
+    local bet = self:FindSideBet(betId)
+    if not bet or bet.status ~= "LOCKED" or not bet.taker then return end
+    local scope = bet.scope or "SINGLE"
+    if scope == "BO3_ROUND" then
+        if backingWon then
+            bet.backedWins = (bet.backedWins or 0) + 1
+        else
+            bet.oppWins = (bet.oppWins or 0) + 1
+        end
+        local rdLabel = "Rd " .. tostring(bet.roundNum or 1)
+        local finished = (bet.backedWins >= 2) or (bet.oppWins >= 2) or ((bet.roundNum or 1) >= 3)
+        self:SettleSideBet(bet.id, backingWon, { roundLabel = rdLabel, keepRecurring = not finished })
+    elseif scope == "BO3_ALL" then
+        self:SettleSideBet(bet.id, backingWon, { roundLabel = "Bo3 Full", keepRecurring = false })
+    else
+        self:SettleSideBet(bet.id, backingWon, { keepRecurring = false })
+    end
+end
+
+function Engine:ResolveSideBetsForOutcome(winner, loser, isSeriesFinal, explicitScoreStr)
+    local toProcess = {}
+    for _, bet in ipairs(self.state.sideBets) do
+        if bet.status == "LOCKED" and bet.taker then
+            if winner and NS.SamePlayer(bet.backing, winner) then
+                toProcess[#toProcess + 1] = { id = bet.id, won = true }
+            elseif loser and NS.SamePlayer(bet.backing, loser) then
+                toProcess[#toProcess + 1] = { id = bet.id, won = false }
+            end
+        end
+    end
+    for _, item in ipairs(toProcess) do
+        local bet = self:FindSideBet(item.id)
+        if bet and bet.status == "LOCKED" then
+            local scope = bet.scope or "SINGLE"
+            if scope == "SINGLE" then
+                self:SettleSideBet(bet.id, item.won, { keepRecurring = false })
+            elseif scope == "BO3_ALL" then
+                if item.won then
+                    bet.backedWins = (bet.backedWins or 0) + 1
+                else
+                    bet.oppWins = (bet.oppWins or 0) + 1
+                end
+                local finished = isSeriesFinal or (bet.backedWins >= 2) or (bet.oppWins >= 2)
+                if finished then
+                    local scoreStr = explicitScoreStr or string.format("%d-%d", bet.backedWins, bet.oppWins)
+                    self:SettleSideBet(bet.id, item.won, { roundLabel = "Bo3 " .. scoreStr, keepRecurring = false })
+                else
+                    bet.roundNum = (bet.roundNum or 1) + 1
+                    NS.Print(string.format("Side Bet (Bo3 Full) stays LIVE: %s %d-%d.", bet.backing, bet.backedWins, bet.oppWins))
+                end
+            elseif scope == "BO3_ROUND" then
+                if item.won then
+                    bet.backedWins = (bet.backedWins or 0) + 1
+                else
+                    bet.oppWins = (bet.oppWins or 0) + 1
+                end
+                local rdLabel = "Rd " .. tostring(bet.roundNum or 1)
+                local finished = isSeriesFinal or (bet.backedWins >= 2) or (bet.oppWins >= 2) or ((bet.roundNum or 1) >= 3)
+                self:SettleSideBet(bet.id, item.won, { roundLabel = rdLabel, keepRecurring = not finished })
+            end
+        end
+    end
+    if NS.UI and NS.UI.RefreshAll then NS.UI:RefreshAll() end
+end
+
+function Engine:ResolveSideBetsForMatch(winner, loser)
+    self:ResolveSideBetsForOutcome(winner, loser, true, nil)
 end
 
 --------------------------------------------------------------------------------
@@ -1260,14 +1853,66 @@ function Engine:HandleChatMessage(msg, sender, event)
     local safeSender = NS.StripRealm(sender)
     if not safeMsg or not safeSender then return end
 
+    if NS.IsBlacklisted(safeSender) then
+        local t = safeMsg:match("^%s*(.-)%s*$")
+        local lt = t:lower()
+        local isDirectChallenge = t:match("^%[DeathRoll%]%s+Challenging%s+(.-)%s+for%s+")
+        local isTargetedMe = isDirectChallenge and ((event == "CHAT_MSG_WHISPER" and isDirectChallenge:lower() == "you") or NS.SamePlayer(isDirectChallenge, NS.GetPlayerName()))
+        local isJoinMyGroup = self.state.groupOpen and (lt == "1" or lt == "+" or lt == "!join")
+        local isWhisperDR = (event == "CHAT_MSG_WHISPER") and (lt:find("deathroll") or lt:find("death roll") or lt:match("^dr%s+"))
+        if isTargetedMe or isJoinMyGroup or isWhisperDR then
+            NS.SendBlacklistShame(safeSender, NS.SafeString(sender))
+        end
+        return
+    end
+
+    if NS.IsBlockingAllInvites() and not NS.SamePlayer(safeSender, NS.GetPlayerName()) then
+        local t = safeMsg:match("^%s*(.-)%s*$")
+        local lt = t:lower()
+        local isDirectChallenge = t:match("^%[DeathRoll%]%s+Challenging%s+(.-)%s+for%s+")
+        local isTargetedMe = isDirectChallenge and ((event == "CHAT_MSG_WHISPER" and isDirectChallenge:lower() == "you") or NS.SamePlayer(isDirectChallenge, NS.GetPlayerName()))
+        local isWhisperDR = (event == "CHAT_MSG_WHISPER") and (lt:find("deathroll") or lt:find("death roll") or lt:match("^dr%s+"))
+        if isTargetedMe or isWhisperDR then
+            if NS.LogDebug then NS.LogDebug("BLOCKALL", "Blocked chat/whisper DR invite from " .. tostring(safeSender)) end
+            NS.SendBlockAllShame(safeSender, NS.SafeString(sender))
+            return
+        end
+    end
     local trimmed = safeMsg:match("^%s*(.-)%s*$")
+    local lowerTrim = trimmed:lower()
+
+    -- Non-addon Side Bet matching: typing "take" in chat locks the most recent open side bet
+    if (lowerTrim == "take" or lowerTrim == "!take" or lowerTrim == "bet") and #self.state.sideBets > 0 then
+        local me = NS.GetPlayerName()
+        for _, bet in ipairs(self.state.sideBets) do
+            if bet.status == "OPEN" and not NS.SamePlayer(bet.maker, safeSender) then
+                bet.status = "LOCKED"
+                bet.taker = safeSender
+                if NS.SamePlayer(bet.maker, me) then
+                    local ch = bet.channel or NS.GetBestGroupChannel()
+                    local wDisp = (bet.wagerItem and bet.wagerItem ~= "") and bet.wagerItem or NS.FormatGold(bet.wager)
+                    if ch then
+                        local scopeTag = (bet.scope == "BO3_ALL" and " (Bo3 Full)") or (bet.scope == "BO3_ROUND" and " (Bo3 Each Rd)") or ""
+                        NS.Comm:SendGroup(ch, "SB_TAKE", bet.id, safeSender)
+                        NS.SafeSendChat(string.format(
+                            "[DeathRoll Side Bet] LOCKED%s! %s (backing %s) vs %s for %s!",
+                            scopeTag, bet.maker, bet.backing, safeSender, wDisp
+                        ), ch)
+                    end
+                    NS.Print(string.format("%s matched your %s Side Bet on %s!", safeSender, wDisp, bet.backing))
+                    NS.PlaySoundSafe(SOUNDKIT and SOUNDKIT.TELL_MESSAGE)
+                end
+                if NS.UI and NS.UI.RefreshAll then NS.UI:RefreshAll() end
+                return
+            end
+        end
+    end
 
     if self.state.groupOpen then
-        local lower = trimmed:lower()
-        if lower == "1" or lower == "+" or lower == "!join" then
+        if lowerTrim == "1" or lowerTrim == "+" or lowerTrim == "!join" then
             self:AddToRoster(safeSender, NS.FindClassInGroup(safeSender))
             return
-        elseif lower == "-1" or lower == "!leave" then
+        elseif lowerTrim == "-1" or lowerTrim == "!leave" then
             self:RemoveFromRoster(safeSender)
             return
         end
@@ -1348,6 +1993,9 @@ function Engine:Init()
         elseif event == "PLAYER_TARGET_CHANGED" then
             Engine:SyncOpponentFromTarget()
         elseif event == "GROUP_ROSTER_UPDATE" then
+            if not NS.IsInAnyGroup() then
+                Engine.state.groupLockedBy = nil
+            end
             if NS.UI and NS.UI.RefreshAll then NS.UI:RefreshAll() end
         else
             Engine:HandleChatMessage(arg1, arg2, event)

@@ -1,7 +1,7 @@
 local ADDON_NAME, NS = ...
 
 NS.ADDON_NAME = ADDON_NAME
-NS.VERSION = "1.0.4"
+NS.VERSION = "1.0.5"
 NS.PREFIX = "DDDR"
 NS.DISCORD_URL = "https://discord.gg/8AV8AXJhzJ"
 NS.CURSEFORGE_URL = "https://www.curseforge.com/wow/addons/devils-den-death-roller"
@@ -24,6 +24,10 @@ NS.DB_DEFAULTS = {
     turnTimerEnabled = false,
     turnTimerSeconds = 45,
     autoHideInCombat = false,
+    blockAllInvites = false,
+    leaderAssistOnly = false,
+    -- Blacklist ([normName] = "First Last")
+    blacklist = {},
     -- Ledger
     ledger = {},
     stats = {
@@ -703,6 +707,174 @@ function NS.PostSessionToChat()
     ), ch)
 end
 
+--------------------------------------------------------------------------------
+-- Player Blacklist (Requires First + Last Name)
+--------------------------------------------------------------------------------
+function NS.IsBlacklisted(name)
+    if not NS.db or type(NS.db.blacklist) ~= "table" then return false end
+    local key = NS.NormalizeName(name)
+    return key ~= "" and NS.db.blacklist[key] ~= nil
+end
+
+function NS.AddToBlacklist(inputName)
+    if not NS.db then return false, "Database not ready." end
+    if type(NS.db.blacklist) ~= "table" then NS.db.blacklist = {} end
+    local clean = NS.StripRealm(inputName)
+    if not clean or clean == "" then
+        return false, "Enter a player's First and Last name."
+    end
+    clean = clean:gsub("%s+", " "):match("^%s*(.-)%s*$")
+    if not clean:match("^%S+%s+%S+") then
+        return false, "Blacklist requires both First and Last name (e.g. Sir Cluckin)."
+    end
+    if NS.SamePlayer(clean, NS.GetPlayerName()) then
+        return false, "You cannot blacklist yourself."
+    end
+    local key = NS.NormalizeName(clean)
+    NS.db.blacklist[key] = clean
+    if NS.LogDebug then NS.LogDebug("BLACKLIST", "Added " .. clean) end
+    if NS.UI and NS.UI.RefreshSettings then NS.UI:RefreshSettings() end
+    return true, clean
+end
+
+function NS.RemoveFromBlacklist(name)
+    if not NS.db or type(NS.db.blacklist) ~= "table" then return false end
+    local key = NS.NormalizeName(name)
+    if key ~= "" and NS.db.blacklist[key] then
+        local removed = NS.db.blacklist[key]
+        NS.db.blacklist[key] = nil
+        if NS.LogDebug then NS.LogDebug("BLACKLIST", "Removed " .. tostring(removed)) end
+        if NS.UI and NS.UI.RefreshSettings then NS.UI:RefreshSettings() end
+        return true
+    end
+    return false
+end
+
+function NS.GetBlacklistList()
+    local list = {}
+    if not NS.db or type(NS.db.blacklist) ~= "table" then return list end
+    for _, disp in pairs(NS.db.blacklist) do
+        list[#list + 1] = disp
+    end
+    table.sort(list, function(a, b) return a:lower() < b:lower() end)
+    return list
+end
+
+NS.SHAME_MESSAGES = {
+    "[DeathRoll] SHAME! You're on my Blacklist — pay your tabs and redeem your honor before rolling with me again!",
+    "[DeathRoll] SHAME! My dice refuse to touch your gold. You're officially on the Blacklist!",
+    "[DeathRoll] SHAME! Access denied — the Devils Den Blacklist remembers everything.",
+    "[DeathRoll] SHAME! Nice try, high roller — you're banned from my table until further notice!",
+    "[DeathRoll] SHAME! The RNG gods have spoken, and your name is carved in red on my Blacklist.",
+}
+
+NS._lastShameSent = {}
+
+function NS.SendBlacklistShame(playerName, replyTarget)
+    local key = NS.NormalizeName(playerName or replyTarget)
+    if key == "" then return false end
+    local now = GetTime()
+    if NS._lastShameSent[key] and (now - NS._lastShameSent[key]) < 15 then
+        return false
+    end
+    local _, resolvedWhisp = NS.ResolvePlayerName(replyTarget or playerName)
+    local target = (replyTarget and replyTarget ~= "" and replyTarget) or resolvedWhisp or playerName
+    if not target or target == "" then return false end
+
+    local idx = math.random(1, #NS.SHAME_MESSAGES)
+    local msg = NS.SHAME_MESSAGES[idx]
+    local ok = NS.SafeSendChat(msg, "WHISPER", target)
+    if ok then
+        NS._lastShameSent[key] = now
+        if NS.LogDebug then NS.LogDebug("BLACKLIST", "Sent Shame #" .. idx .. " whisper to " .. tostring(target)) end
+    end
+    return ok
+end
+
+NS.BLOCK_ALL_SHAME_MESSAGES = {
+    "[DeathRoll] SHAME! My table is CLOSED — all Death Roll invites are currently blocked. Take your rigged dice elsewhere!",
+    "[DeathRoll] SHAME! Nice try, high roller — I've got Block All Invites turned ON. Save your gold for someone who's buying!",
+    "[DeathRoll] SHAME! Access denied — I'm not taking Death Roll invites right now. Go tempt fate at somebody else's table!",
+    "[DeathRoll] SHAME! My dice are locked in the vault and all invites are blocked. Better luck next raid!",
+    "[DeathRoll] SHAME! The Devils Den is closed for business — stop throwing challenges at a locked door!",
+}
+
+function NS.IsInAnyGroup()
+    if IsInRaid and IsInRaid() then return true end
+    if IsInGroup and IsInGroup() then return true end
+    return false
+end
+
+function NS.IsPlayerGroupLeaderOrAssist()
+    if not NS.IsInAnyGroup() then return true end
+    local isLead = UnitIsGroupLeader and UnitIsGroupLeader("player")
+    local isAssist = UnitIsGroupAssistant and UnitIsGroupAssistant("player")
+    return (isLead or isAssist) and true or false
+end
+
+function NS.IsSenderGroupLeaderOrAssist(senderName)
+    if not NS.IsInAnyGroup() or not senderName or senderName == "" then return false end
+    if NS.SamePlayer(senderName, NS.GetPlayerName()) then
+        return NS.IsPlayerGroupLeaderOrAssist()
+    end
+    if IsInRaid and IsInRaid() then
+        local count = (GetNumGroupMembers and GetNumGroupMembers()) or 0
+        for i = 1, count do
+            local unit = "raid" .. i
+            local uDisp = NS.GetUnitFullNames(unit)
+            if uDisp and NS.SamePlayer(uDisp, senderName) then
+                local isLead = UnitIsGroupLeader and UnitIsGroupLeader(unit)
+                local isAssist = UnitIsGroupAssistant and UnitIsGroupAssistant(unit)
+                if isLead or isAssist then return true end
+            end
+            if GetRaidRosterInfo then
+                local ok, rName, rank = pcall(GetRaidRosterInfo, i)
+                if ok and rName and NS.SamePlayer(NS.StripRealm(rName), senderName) and (rank == 2 or rank == 1) then
+                    return true
+                end
+            end
+        end
+    elseif IsInGroup and IsInGroup() then
+        for i = 1, 4 do
+            local unit = "party" .. i
+            if UnitExists and UnitExists(unit) then
+                local uDisp = NS.GetUnitFullNames(unit)
+                if uDisp and NS.SamePlayer(uDisp, senderName) then
+                    local isLead = UnitIsGroupLeader and UnitIsGroupLeader(unit)
+                    local isAssist = UnitIsGroupAssistant and UnitIsGroupAssistant(unit)
+                    if isLead or isAssist then return true end
+                end
+            end
+        end
+    end
+    return false
+end
+
+function NS.IsBlockingAllInvites()
+    return (NS.db and NS.db.blockAllInvites) and true or false
+end
+
+function NS.SendBlockAllShame(playerName, replyTarget)
+    local key = NS.NormalizeName(playerName or replyTarget)
+    if key == "" then return false end
+    local now = GetTime()
+    if NS._lastShameSent[key] and (now - NS._lastShameSent[key]) < 15 then
+        return false
+    end
+    local _, resolvedWhisp = NS.ResolvePlayerName(replyTarget or playerName)
+    local target = (replyTarget and replyTarget ~= "" and replyTarget) or resolvedWhisp or playerName
+    if not target or target == "" then return false end
+
+    local idx = math.random(1, #NS.BLOCK_ALL_SHAME_MESSAGES)
+    local msg = NS.BLOCK_ALL_SHAME_MESSAGES[idx]
+    local ok = NS.SafeSendChat(msg, "WHISPER", target)
+    if ok then
+        NS._lastShameSent[key] = now
+        if NS.LogDebug then NS.LogDebug("BLOCKALL", "Sent Block-All Shame #" .. idx .. " whisper to " .. tostring(target)) end
+    end
+    return ok
+end
+
 function NS.ClearLedger()
     if not NS.db then return end
     NS.db.ledger = {}
@@ -756,6 +928,27 @@ boot:SetScript("OnEvent", function(_, event, arg1)
                 if NS.Engine and NS.Engine.state then
                     NS.Engine.state.tab = "SETTINGS"
                     NS.Engine.state.settingsSubTab = "ABOUT"
+                end
+                if NS.UI and NS.UI.ShowMain then NS.UI:ShowMain() end
+            elseif cmd == "sidebet" or cmd == "sidebets" or cmd == "bet" then
+                if NS.Engine and NS.Engine.state then
+                    NS.Engine.state.tab = "SIDEBETS"
+                end
+                if NS.UI and NS.UI.ShowMain then NS.UI:ShowMain() end
+            elseif cmd == "lock" then
+                if NS.Engine and NS.Engine.ToggleGroupLock then
+                    NS.Engine:ToggleGroupLock()
+                end
+            elseif cmd == "blockall" then
+                if NS.db then
+                    NS.db.blockAllInvites = not NS.db.blockAllInvites
+                    NS.Print("Block All Invites (with Shame whisper): " .. (NS.db.blockAllInvites and "|cFFF87171ON|r" or "|cFF34D399OFF|r"))
+                    if NS.UI and NS.UI.RefreshSettings then NS.UI:RefreshSettings() end
+                end
+            elseif cmd == "blacklist" then
+                if NS.Engine and NS.Engine.state then
+                    NS.Engine.state.tab = "SETTINGS"
+                    NS.Engine.state.settingsSubTab = "BLACKLIST"
                 end
                 if NS.UI and NS.UI.ShowMain then NS.UI:ShowMain() end
             else
