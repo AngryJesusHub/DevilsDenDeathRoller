@@ -1,7 +1,7 @@
 local ADDON_NAME, NS = ...
 
 NS.ADDON_NAME = ADDON_NAME
-NS.VERSION = "1.0.5"
+NS.VERSION = "1.0.6"
 NS.PREFIX = "DDDR"
 NS.DISCORD_URL = "https://discord.gg/8AV8AXJhzJ"
 NS.CURSEFORGE_URL = "https://www.curseforge.com/wow/addons/devils-den-death-roller"
@@ -809,7 +809,36 @@ function NS.IsPlayerGroupLeaderOrAssist()
     if not NS.IsInAnyGroup() then return true end
     local isLead = UnitIsGroupLeader and UnitIsGroupLeader("player")
     local isAssist = UnitIsGroupAssistant and UnitIsGroupAssistant("player")
-    return (isLead or isAssist) and true or false
+    if isLead or isAssist then return true end
+    if IsInRaid and IsInRaid() and GetRaidRosterInfo then
+        local me = NS.GetPlayerName()
+        local count = (GetNumGroupMembers and GetNumGroupMembers()) or 0
+        for i = 1, count do
+            local ok, rName, rank = pcall(GetRaidRosterInfo, i)
+            if ok and rName and NS.SamePlayer(NS.StripRealm(rName), me) and (rank == 2 or rank == 1) then
+                return true
+            end
+        end
+    end
+    return false
+end
+
+function NS.SendGroupLockedNotice(playerName, replyTarget, lockedBy)
+    local key = "glock_" .. NS.NormalizeName(playerName or replyTarget)
+    if key == "glock_" then return false end
+    local now = GetTime()
+    if NS._lastShameSent[key] and (now - NS._lastShameSent[key]) < 15 then
+        return false
+    end
+    local _, resolvedWhisp = NS.ResolvePlayerName(replyTarget or playerName)
+    local target = (replyTarget and replyTarget ~= "" and replyTarget) or resolvedWhisp or playerName
+    if not target or target == "" then return false end
+    local who = (lockedBy and lockedBy ~= "") and (" by " .. tostring(lockedBy)) or ""
+    local ok = NS.SafeSendChat("[DeathRoll] Party/Raid Death Roll is currently LOCKED" .. who .. " (Leader/Assist only).", "WHISPER", target)
+    if ok then
+        NS._lastShameSent[key] = now
+    end
+    return ok
 end
 
 function NS.IsSenderGroupLeaderOrAssist(senderName)

@@ -1776,6 +1776,30 @@ function UI:ShowSideBetToast(bet)
     t:Show()
 end
 
+function UI:ShowMatchSideBetInvite(p1, p2, wager, wagerItem, cap, bestOf3)
+    if not p1 or not p2 then return end
+    if not self.inviteToast then self:ShowInviteToast(p1, wager or 0, cap or 1000, false) end
+    local t = self.inviteToast
+    local wDisp = (wagerItem and wagerItem ~= "") and wagerItem or NS.FormatGold(wager or 0)
+    local bo3Tag = bestOf3 and " |cFF38BDF8(Bo3)|r" or ""
+    t.title:SetText("|cFFFFD100Live Death Roll — Side Bets!|r" .. bo3Tag)
+    t.desc:SetText(string.format("|cFF38BDF8%s|r vs |cFF38BDF8%s|r — |cFFFFD100%s|r (1-%d)", p1, p2, wDisp, cap or 1000))
+    t.acceptBtn.text:SetText("Place Side Bet")
+    t.acceptBtn:SetScript("OnClick", function()
+        t:Hide()
+        if NS.Engine and NS.Engine.state then
+            NS.Engine.state.tab = "SIDEBETS"
+            NS.Engine.state.sideBetBacking = p1
+            NS.Engine.state.sideBetScope = bestOf3 and "BO3_ALL" or "SINGLE"
+        end
+        UI:ShowMain()
+        UI:RefreshAll()
+    end)
+    t.declineBtn.text:SetText("Dismiss")
+    t.declineBtn:SetScript("OnClick", function() t:Hide() end)
+    t:Show()
+end
+
 --------------------------------------------------------------------------------
 -- Minimap Toggle Button (Original 128x128 TGA Icon)
 --------------------------------------------------------------------------------

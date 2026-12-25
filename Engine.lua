@@ -276,6 +276,22 @@ end
 --------------------------------------------------------------------------------
 -- 1v1 Duel Flow (Auto-Detecting Synced vs. Solo Host Mode + Best of 3)
 --------------------------------------------------------------------------------
+function Engine:IsGroupLockActive()
+    local s = self.state
+    if not NS.IsInAnyGroup() then
+        s.groupLockedBy = nil
+        return false
+    end
+    if s.groupLockedBy then return true end
+    if NS.db and NS.db.leaderAssistOnly then return true end
+    return false
+end
+
+function Engine:IsSenderAllowedInGroup(senderName)
+    if not self:IsGroupLockActive() then return true end
+    return NS.IsSenderGroupLeaderOrAssist(senderName)
+end
+
 function Engine:CanUseDRInGroup()
     local s = self.state
     if not NS.IsInAnyGroup() then
@@ -323,15 +339,31 @@ end
 
 function Engine:OnRemoteGroupLock(sender, isLocked)
     if not NS.IsSenderGroupLeaderOrAssist(sender) then return end
+    local wasLocked = self.state.groupLockedBy
     self.state.groupLockedBy = isLocked and sender or nil
     if isLocked then
-        NS.Print("Group Death Roll LOCKED by " .. tostring(sender) .. " (Leader/Assist only).")
-        self:SetNotice("Death Roll locked by " .. tostring(sender) .. " (Leader/Assist only).", "WARN")
+        if not wasLocked then
+            NS.Print("Group Death Roll LOCKED by " .. tostring(sender) .. " (Leader/Assist only).")
+            self:SetNotice("Death Roll locked by " .. tostring(sender) .. " (Leader/Assist only).", "WARN")
+        end
     else
-        NS.Print("Group Death Roll UNLOCKED by " .. tostring(sender) .. ".")
-        self:SetNotice("Death Roll unlocked by " .. tostring(sender) .. ".", "OK")
+        if wasLocked then
+            NS.Print("Group Death Roll UNLOCKED by " .. tostring(sender) .. ".")
+            self:SetNotice("Death Roll unlocked by " .. tostring(sender) .. ".", "OK")
+        end
     end
     if NS.UI and NS.UI.RefreshAll then NS.UI:RefreshAll() end
+end
+
+function Engine:OnRemoteGroupLockQuery(sender)
+    local s = self.state
+    if not NS.IsInAnyGroup() then return end
+    if s.groupLockedBy and NS.SamePlayer(s.groupLockedBy, NS.GetPlayerName()) and NS.IsPlayerGroupLeaderOrAssist() then
+        local ch = NS.GetBestGroupChannel()
+        if ch and ch ~= "GUILD" then
+            NS.Comm:SendGroup(ch, "GRP_LOCK")
+        end
+    end
 end
 
 function Engine:StartDuelChallenge(forceHostMode)
@@ -520,7 +552,12 @@ function Engine:OnIncomingInvite(challenger, wager, cap, first, bestOf3, replyTa
         NS.SendBlockAllShame(challenger, replyTarget)
         return
     end
-    if not self:CanUseDRInGroup() then
+    if not self:CanUseDRInGroup() or not self:IsSenderAllowedInGroup(challenger) then
+        if NS.LogDebug then NS.LogDebug("GROUPLOCK", "Blocked 1v1 invite from non-leader/assist " .. tostring(challenger)) end
+        if self.state.groupLockedBy and NS.Comm then
+            NS.Comm:SendDirect(replyTarget or challenger, "GRP_LOCK")
+        end
+        NS.SendGroupLockedNotice(challenger, replyTarget, self.state.groupLockedBy)
         return
     end
     self.lastAddonInviteSender = challenger
@@ -965,7 +1002,11 @@ function Engine:OnRemoteGroupOpen(host, wager, cap, mode, channel)
         if NS.LogDebug then NS.LogDebug("BLOCKALL", "Blocked group invite from " .. tostring(host)) end
         return
     end
-    if not self:CanUseDRInGroup() then
+    if not self:CanUseDRInGroup() or not self:IsSenderAllowedInGroup(host) then
+        if NS.LogDebug then NS.LogDebug("GROUPLOCK", "Blocked group table from non-leader/assist " .. tostring(host)) end
+        if self.state.groupLockedBy and NS.Comm then
+            NS.Comm:SendDirect(host, "GRP_LOCK")
+        end
         return
     end
     if self.state.phase == "LIVE" then return end
@@ -1109,6 +1150,11 @@ function Engine:HandleSystemRoll(roller, roll, minR, maxR)
             if NS.IsBlacklisted(roller) then
                 if NS.LogDebug then NS.LogDebug("BLACKLIST", "Ignored Drop-In roll from " .. tostring(roller)) end
                 NS.SendBlacklistShame(roller)
+                return
+            end
+            if not self:IsSenderAllowedInGroup(roller) then
+                if NS.LogDebug then NS.LogDebug("GROUPLOCK", "Ignored Drop-In roll from non-leader/assist " .. tostring(roller)) end
+                NS.SendGroupLockedNotice(roller, nil, self.state.groupLockedBy)
                 return
             end
             self:SetOpponent(roller)
@@ -1570,6 +1616,10 @@ function Engine:OnRemoteSideBetPost(betId, maker, backing, wager, wagerItem, cha
         if NS.LogDebug then NS.LogDebug("BLACKLIST", "Blocked Side Bet from " .. tostring(maker)) end
         return
     end
+    if not self:IsSenderAllowedInGroup(maker) then
+        if NS.LogDebug then NS.LogDebug("GROUPLOCK", "Blocked Side Bet from non-leader/assist " .. tostring(maker)) end
+        return
+    end
     if self:FindSideBet(betId) then return end
     if scope ~= "BO3_ALL" and scope ~= "BO3_ROUND" then scope = "SINGLE" end
     local bet = {
@@ -1866,6 +1916,17 @@ function Engine:HandleChatMessage(msg, sender, event)
         return
     end
 
+    -- Chat-fallback sync for Raid/Party Leader/Assist Lock messages
+    if not NS.SamePlayer(safeSender, NS.GetPlayerName()) and NS.IsInAnyGroup() then
+        if safeMsg:find("^%[DeathRoll%] Group Death Roll is now LOCKED by ") then
+            self:OnRemoteGroupLock(safeSender, true)
+            return
+        elseif safeMsg:find("^%[DeathRoll%] Group Death Roll is now UNLOCKED by ") then
+            self:OnRemoteGroupLock(safeSender, false)
+            return
+        end
+    end
+
     if NS.IsBlockingAllInvites() and not NS.SamePlayer(safeSender, NS.GetPlayerName()) then
         local t = safeMsg:match("^%s*(.-)%s*$")
         local lt = t:lower()
@@ -1875,6 +1936,22 @@ function Engine:HandleChatMessage(msg, sender, event)
         if isTargetedMe or isWhisperDR then
             if NS.LogDebug then NS.LogDebug("BLOCKALL", "Blocked chat/whisper DR invite from " .. tostring(safeSender)) end
             NS.SendBlockAllShame(safeSender, NS.SafeString(sender))
+            return
+        end
+    end
+
+    if self:IsGroupLockActive() and not NS.SamePlayer(safeSender, NS.GetPlayerName()) and not NS.IsSenderGroupLeaderOrAssist(safeSender) then
+        local t = safeMsg:match("^%s*(.-)%s*$")
+        local lt = t:lower()
+        local isDirectChallenge = t:match("^%[DeathRoll%]%s+Challenging%s+(.-)%s+for%s+")
+        local isTargetedMe = isDirectChallenge and ((event == "CHAT_MSG_WHISPER" and isDirectChallenge:lower() == "you") or NS.SamePlayer(isDirectChallenge, NS.GetPlayerName()))
+        local isWhisperDR = (event == "CHAT_MSG_WHISPER") and (lt:find("deathroll") or lt:find("death roll") or lt:match("^dr%s+"))
+        if isTargetedMe or isWhisperDR then
+            if NS.LogDebug then NS.LogDebug("GROUPLOCK", "Blocked chat/whisper DR from non-leader/assist " .. tostring(safeSender)) end
+            if self.state.groupLockedBy and NS.Comm then
+                NS.Comm:SendDirect(NS.SafeString(sender) or safeSender, "GRP_LOCK")
+            end
+            NS.SendGroupLockedNotice(safeSender, NS.SafeString(sender), self.state.groupLockedBy)
             return
         end
     end
@@ -1928,22 +2005,65 @@ function Engine:HandleChatMessage(msg, sender, event)
         return
     end
 
-    -- Always recognize explicit "[DeathRoll] Challenging <You/YourName> for ..." addon challenges
+    -- Always recognize explicit "[DeathRoll] Challenging <You/YourName/Other> for ..." addon challenges
     local targetInMsg = trimmed:match("^%[DeathRoll%]%s+Challenging%s+(.-)%s+for%s+")
     if targetInMsg then
+        local gold = tonumber(lower:match("for%s+(%d+)%s*g")) or tonumber(lower:match("(%d+)%s*g")) or 0
+        local rawWager = trimmed:match("for%s+(.-)%s+%(")
+        local wagerItem = (gold == 0 and rawWager and rawWager ~= "" and not rawWager:match("^%d+[gG]?$")) and rawWager or nil
+        local cap = tonumber(lower:match("%(1%-(%d+)%)")) or self.state.startCap or 1000
+        local bo3 = (lower:find("best of 3", 1, true) ~= nil) or (lower:find("(bo3)", 1, true) ~= nil)
         local isForMe = (event == "CHAT_MSG_WHISPER" and targetInMsg:lower() == "you") or NS.SamePlayer(targetInMsg, NS.GetPlayerName())
         if isForMe then
+            if NS.UI and NS.UI.ShowInviteToast then
+                NS.UI:ShowInviteToast(safeSender, gold, cap, true, bo3, NS.SafeString(sender), wagerItem)
+                NS.PlaySoundSafe(SOUNDKIT and SOUNDKIT.TELL_MESSAGE)
+            end
+        elseif targetInMsg:lower() ~= "you" and not NS.IsBlockingAllInvites() and self:CanUseDRInGroup() and self:IsSenderAllowedInGroup(safeSender) then
+            local now = GetTime()
+            local matchKey = NS.NormalizeName(safeSender) .. "|" .. NS.NormalizeName(targetInMsg)
+            if self._lastSpecMatchKey ~= matchKey or (now - (self._lastSpecMatchTime or 0)) > 15 then
+                self._lastSpecMatchKey = matchKey
+                self._lastSpecMatchTime = now
+                if NS.UI and NS.UI.ShowMatchSideBetInvite then
+                    NS.UI:ShowMatchSideBetInvite(safeSender, targetInMsg, gold, wagerItem, cap, bo3)
+                    NS.PlaySoundSafe(SOUNDKIT and SOUNDKIT.TELL_MESSAGE)
+                end
+            end
+        end
+        return
+    end
+
+    -- Also invite spectators to place Side Bets when a synced match starts between two other players
+    local mP1, mP2 = trimmed:match("^%[DeathRoll%]%s+1v1 started:%s+(.-)%s+vs%s+(.-)%s+for%s+")
+    if not mP1 then
+        mP1, mP2 = trimmed:match("^%[DeathRoll%]%s+MATCH STARTED:%s+(.-)%s+vs%s+(.-)%s+for%s+")
+    end
+    if mP1 and mP2 then
+        local me = NS.GetPlayerName()
+        if not NS.SamePlayer(mP1, me) and not NS.SamePlayer(mP2, me) and not NS.IsBlockingAllInvites() and self:CanUseDRInGroup() and self:IsSenderAllowedInGroup(safeSender) then
             local gold = tonumber(lower:match("for%s+(%d+)%s*g")) or tonumber(lower:match("(%d+)%s*g")) or 0
             local rawWager = trimmed:match("for%s+(.-)%s+%(")
             local wagerItem = (gold == 0 and rawWager and rawWager ~= "" and not rawWager:match("^%d+[gG]?$")) and rawWager or nil
             local cap = tonumber(lower:match("%(1%-(%d+)%)")) or self.state.startCap or 1000
             local bo3 = (lower:find("best of 3", 1, true) ~= nil) or (lower:find("(bo3)", 1, true) ~= nil)
-            if NS.UI and NS.UI.ShowInviteToast then
-                NS.UI:ShowInviteToast(safeSender, gold, cap, true, bo3, NS.SafeString(sender), wagerItem)
-                NS.PlaySoundSafe(SOUNDKIT and SOUNDKIT.TELL_MESSAGE)
+            local now = GetTime()
+            local matchKey = NS.NormalizeName(mP1) .. "|" .. NS.NormalizeName(mP2)
+            if self._lastSpecMatchKey ~= matchKey or (now - (self._lastSpecMatchTime or 0)) > 15 then
+                self._lastSpecMatchKey = matchKey
+                self._lastSpecMatchTime = now
+                if NS.UI and NS.UI.ShowMatchSideBetInvite then
+                    NS.UI:ShowMatchSideBetInvite(mP1, mP2, gold, wagerItem, cap, bo3)
+                    NS.PlaySoundSafe(SOUNDKIT and SOUNDKIT.TELL_MESSAGE)
+                end
             end
-            return
         end
+        return
+    end
+
+    -- Never let any [DeathRoll...] addon announcement fall through to generic auto-detect
+    if trimmed:find("^%[DeathRoll") then
+        return
     end
 
     if NS.db and NS.db.autoDetectChat then
@@ -1995,10 +2115,38 @@ function Engine:Init()
         elseif event == "GROUP_ROSTER_UPDATE" then
             if not NS.IsInAnyGroup() then
                 Engine.state.groupLockedBy = nil
+                Engine._queriedGroupLock = false
+            else
+                if Engine.state.groupLockedBy and NS.SamePlayer(Engine.state.groupLockedBy, NS.GetPlayerName()) and NS.IsPlayerGroupLeaderOrAssist() then
+                    local now = GetTime()
+                    if not Engine._lastLockBroadcast or (now - Engine._lastLockBroadcast) >= 5 then
+                        Engine._lastLockBroadcast = now
+                        local ch = NS.GetBestGroupChannel()
+                        if ch and ch ~= "GUILD" and NS.Comm then
+                            NS.Comm:SendGroup(ch, "GRP_LOCK")
+                        end
+                    end
+                elseif not Engine._queriedGroupLock then
+                    Engine._queriedGroupLock = true
+                    local ch = NS.GetBestGroupChannel()
+                    if ch and ch ~= "GUILD" and NS.Comm then
+                        NS.Comm:SendGroup(ch, "GRP_LOCK_REQ")
+                    end
+                end
             end
             if NS.UI and NS.UI.RefreshAll then NS.UI:RefreshAll() end
         else
             Engine:HandleChatMessage(arg1, arg2, event)
+        end
+    end)
+
+    C_Timer.After(2, function()
+        if NS.IsInAnyGroup() and not Engine.state.groupLockedBy then
+            Engine._queriedGroupLock = true
+            local ch = NS.GetBestGroupChannel()
+            if ch and ch ~= "GUILD" and NS.Comm then
+                NS.Comm:SendGroup(ch, "GRP_LOCK_REQ")
+            end
         end
     end)
 

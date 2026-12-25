@@ -184,6 +184,9 @@ function Comm:DispatchMessage(msgType, fields, offset, channel, safeSender, repl
     elseif msgType == "GRP_UNLOCK" then
         Engine:OnRemoteGroupLock(safeSender, false)
 
+    elseif msgType == "GRP_LOCK_REQ" then
+        Engine:OnRemoteGroupLockQuery(safeSender)
+
     elseif msgType == "SB_POST" then
         local betId = f(2)
         local backing = f(3)
